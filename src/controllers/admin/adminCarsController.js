@@ -112,6 +112,28 @@ const getCarById = async (req, res) => {
 };
 
 // POST /api/admin/cars
+const DOC_TYPES = ['rc', 'insurance', 'puc', 'fitness', 'roadTax', 'permit'];
+const DOC_FILE_TYPES = ['application/pdf', 'image/jpeg', 'image/png', 'image/webp'];
+
+// Only expiry dates come in with the car form. A document's file is set and
+// removed solely through the /documents/:docType endpoints, so saving other
+// car details can never wipe an uploaded file.
+const parseDocExpiries = (raw) => {
+  let input = raw;
+  if (typeof raw === 'string') {
+    try { input = JSON.parse(raw); } catch { return {}; }
+  }
+  const out = {};
+  DOC_TYPES.forEach((t) => {
+    if (!input || !input[t] || !('expiry' in input[t])) return;
+    const v = input[t].expiry;
+    const date = v ? new Date(v) : null;
+    if (date && Number.isNaN(date.getTime())) return;
+    out[t] = date;
+  });
+  return out;
+};
+
 const createCar = async (req, res) => {
   try {
     const {
@@ -121,10 +143,9 @@ const createCar = async (req, res) => {
     } = req.body;
 
     const images = (req.files || []).map(getFileUrl).filter(Boolean);
-    let documents = {};
-    if (req.body.documents) {
-      try { documents = JSON.parse(req.body.documents); } catch {}
-    }
+    const documents = Object.fromEntries(
+      Object.entries(parseDocExpiries(req.body.documents)).filter(([, d]) => d).map(([t, d]) => [t, { expiry: d }])
+    );
     let maintenance = {};
     if (req.body.maintenance) {
       try { maintenance = JSON.parse(req.body.maintenance); } catch {}
@@ -157,12 +178,12 @@ const updateCar = async (req, res) => {
     const allowedFields = [
       'name', 'registrationNo', 'modelYear', 'type', 'fuel', 'transmission', 'seats',
       'regularPrice', 'weekendPrice', 'securityDeposit', 'doorstepDeliveryCharge', 'kmPackage', 'extraKmRate',
-      'cityId', 'gpsDeviceId', 'features', 'documents', 'isActive', 'odometer', 'maintenance',
+      'cityId', 'gpsDeviceId', 'features', 'isActive', 'odometer', 'maintenance',
     ];
     const updates = {};
     allowedFields.forEach((field) => {
       if (req.body[field] !== undefined) {
-        if ((field === 'documents' || field === 'maintenance') && typeof req.body[field] === 'string') {
+        if (field === 'maintenance' && typeof req.body[field] === 'string') {
           try { updates[field] = JSON.parse(req.body[field]); } catch {}
         } else {
           updates[field] = req.body[field];
@@ -187,7 +208,14 @@ const updateCar = async (req, res) => {
       updates.images = finalImages;
     }
 
-    const car = await Car.findByIdAndUpdate(req.params.id, updates, {
+    // Expiry dates are set field by field, leaving each document's file alone.
+    if (req.body.documents !== undefined) {
+      Object.entries(parseDocExpiries(req.body.documents)).forEach(([t, date]) => {
+        updates[`documents.${t}.expiry`] = date;
+      });
+    }
+
+    const car = await Car.findByIdAndUpdate(req.params.id, { $set: updates }, {
       new: true, runValidators: true,
     }).populate('cityId', 'name slug');
 
@@ -403,31 +431,37 @@ const getExpiryAlerts = async (req, res) => {
   }
 };
 
-// PATCH /api/admin/cars/:id/documents/:docType
+// PATCH /api/admin/cars/:id/documents/:docType — upload or replace one
+// document's file and/or set its expiry. Other documents are untouched.
 const uploadCarDocument = async (req, res) => {
   try {
     const { id, docType } = req.params;
-    const allowed = ['rc', 'insurance', 'puc', 'fitness', 'roadTax'];
-    if (!allowed.includes(docType)) {
+    if (!DOC_TYPES.includes(docType)) {
       return res.status(400).json({ success: false, message: 'Invalid doc type' });
     }
+    if (req.file && !DOC_FILE_TYPES.includes(req.file.mimetype)) {
+      return res.status(400).json({ success: false, message: 'Documents must be a PDF, JPG, PNG or WebP file' });
+    }
 
-    const car = await Car.findById(id);
-    if (!car) return res.status(404).json({ success: false, message: 'Car not found' });
-
-    if (!car.documents) car.documents = {};
-    if (!car.documents[docType]) car.documents[docType] = {};
-
+    const set = {};
     if (req.file) {
-      car.documents[docType].url = getFileUrl(req.file);
+      const url = getFileUrl(req.file);
+      if (!url) return res.status(500).json({ success: false, message: 'The file could not be stored. Please try again.' });
+      set[`documents.${docType}.url`] = url;
     }
-    if (req.body.expiry) {
-      car.documents[docType].expiry = new Date(req.body.expiry);
+    if (req.body.expiry !== undefined) {
+      const date = req.body.expiry ? new Date(req.body.expiry) : null;
+      if (date && Number.isNaN(date.getTime())) {
+        return res.status(400).json({ success: false, message: 'Invalid expiry date' });
+      }
+      set[`documents.${docType}.expiry`] = date;
+    }
+    if (!Object.keys(set).length) {
+      return res.status(400).json({ success: false, message: 'Choose a file or an expiry date' });
     }
 
-    car.markModified('documents');
-    await car.save();
-
+    const car = await Car.findByIdAndUpdate(id, { $set: set }, { new: true }).select('documents');
+    if (!car) return res.status(404).json({ success: false, message: 'Car not found' });
     return res.json({ success: true, data: car.documents });
   } catch (error) {
     console.error('uploadCarDocument error:', error);
@@ -435,4 +469,21 @@ const uploadCarDocument = async (req, res) => {
   }
 };
 
-module.exports = { getAllCars, getCarStats, getCarById, createCar, updateCar, deleteCar, toggleCarStatus, getExpiryAlerts, uploadCarDocument, bulkUpdatePrice };
+// DELETE /api/admin/cars/:id/documents/:docType — removes one document (file
+// and expiry). Only ever happens when the admin deletes it explicitly.
+const deleteCarDocument = async (req, res) => {
+  try {
+    const { id, docType } = req.params;
+    if (!DOC_TYPES.includes(docType)) {
+      return res.status(400).json({ success: false, message: 'Invalid doc type' });
+    }
+    const car = await Car.findByIdAndUpdate(id, { $unset: { [`documents.${docType}`]: '' } }, { new: true }).select('documents');
+    if (!car) return res.status(404).json({ success: false, message: 'Car not found' });
+    return res.json({ success: true, data: car.documents || {} });
+  } catch (error) {
+    console.error('deleteCarDocument error:', error);
+    return res.status(500).json({ success: false, message: 'Failed to delete document' });
+  }
+};
+
+module.exports = { getAllCars, getCarStats, getCarById, createCar, updateCar, deleteCar, toggleCarStatus, getExpiryAlerts, uploadCarDocument, deleteCarDocument, bulkUpdatePrice };
