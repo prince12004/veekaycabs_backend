@@ -578,12 +578,14 @@ const runScheduledReminders = async () => {
   if (!remindersConfigured()) return { sent: 0, skipped: 'not configured' };
   const now = Date.now();
   let sent = 0;
-  // At most one reminder per record per run: an old record catches up one
-  // step a day instead of getting every overdue reminder at once.
+  // One reminder per record per run, and always the LATEST step that's due:
+  // a record that's already past several steps (e.g. reminders were switched
+  // on late) gets a single reminder and skips the rest, instead of one a day.
+  // Steps are walked from last to first so the latest due step wins.
   const touched = new Set();
   const schedule = reminderScheduleDays();
   let failedInARow = 0;
-  for (let n = 0; n < schedule.length; n += 1) {
+  for (let n = schedule.length - 1; n >= 0; n -= 1) {
     const due = new Date(now - schedule[n] * DAY_MS);
     const candidates = await LossRecord.find({
       isDeleted: { $ne: true },
@@ -591,16 +593,16 @@ const runScheduledReminders = async () => {
       userId: { $ne: null },
       outstanding: { $gt: 0 },
       status: { $in: ['open', 'recovering'] },
-      autoReminderCount: n,
+      autoReminderCount: { $lt: n + 1 },
       createdAt: { $lte: due },
-    }).select('_id').limit(200).lean();
+    }).select('_id autoReminderCount').limit(200).lean();
     for (const c of candidates) {
       if (touched.has(String(c._id))) continue;
       touched.add(String(c._id));
-      // Claim this reminder slot first; another process may have taken it.
+      // Claim this step first; another process may have taken it.
       const claimed = await LossRecord.findOneAndUpdate(
-        { _id: c._id, autoReminderCount: n },
-        { $inc: { autoReminderCount: 1 } },
+        { _id: c._id, autoReminderCount: c.autoReminderCount },
+        { $set: { autoReminderCount: n + 1 } },
       );
       if (!claimed) continue;
       const r = await sendReminder(c._id, null, true);
@@ -608,10 +610,10 @@ const runScheduledReminders = async () => {
         sent += 1;
         failedInARow = 0;
       } else if (r.retryable) {
-        // A failed send mustn't use up this reminder — give the slot back so
-        // tomorrow's run tries again. Three failures in a row almost always
-        // mean the template/campaign is wrong, so stop instead of hammering.
-        await LossRecord.updateOne({ _id: c._id, autoReminderCount: n + 1 }, { $inc: { autoReminderCount: -1 } });
+        // A failed send mustn't use up the step — give it back so tomorrow's
+        // run tries again. Three failures in a row almost always mean the
+        // template/campaign is wrong, so stop instead of hammering.
+        await LossRecord.updateOne({ _id: c._id, autoReminderCount: n + 1 }, { $set: { autoReminderCount: c.autoReminderCount } });
         failedInARow += 1;
         if (failedInARow >= 3) return { sent, skipped: 'stopped after 3 failed sends in a row — check the AiSensy template and campaign name' };
       }
