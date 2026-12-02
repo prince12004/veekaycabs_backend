@@ -14,12 +14,6 @@ const generateBookingId = () => {
   return `VK${ts}${rand}`;
 };
 
-// GET /api/admin/bookings/schedule?date=YYYY-MM-DD&city=<id>&status=confirmed
-// Day-wise car movement: "departures" = bookings starting that day (car going
-// out to a customer), "arrivals" = bookings ending that day (car coming back
-// to us). Bare "YYYY-MM-DD" parses as UTC midnight via plain `new Date()`,
-// which drifts against server-local "now" (e.g. IST) — parse with an
-// explicit local time instead, same fix as the car inactive-period cron.
 const getSchedule = async (req, res) => {
   try {
     const { date, city, status } = req.query;
@@ -757,11 +751,6 @@ const updateVehicleVerification = async (req, res) => {
   }
 };
 
-// PATCH /api/admin/bookings/:id/close — record return-time charges, compute
-// final settlement (balance due from / refund owed to customer), mark completed.
-// Security deposit is deliberately excluded from totalCharges — it's a
-// refundable hold already reflected in amountPaid, so any surplus over the
-// actual charges naturally nets out as a refund below.
 const closeBooking = async (req, res) => {
   try {
     const booking = await Booking.findById(req.params.id).populate('carId', 'regularPrice extraKmRate');
@@ -774,15 +763,10 @@ const closeBooking = async (req, res) => {
     } = req.body;
 
     const num = (v) => (v === undefined || v === '' || v === null ? 0 : Number(v));
-    // If the admin's request didn't include a rate (client glitch, or a raw
-    // API call), fall back to the car's own rate instead of silently
-    // recording a Rs.0 charge — matches what the admin UI pre-fills anyway.
+
     const effectiveExtraKmRate = (extraKmRate === undefined || extraKmRate === '') ? (booking.carId?.extraKmRate || 0) : num(extraKmRate);
     const effectiveLateHourRate = (lateHourRate === undefined || lateHourRate === '') ? (booking.carId?.regularPrice || 0) : num(lateHourRate);
 
-    // The pickup odometer is normally recorded during return verification;
-    // if that step was skipped, let the admin supply it here instead of
-    // getting stuck.
     if (booking.odometerStart === undefined || booking.odometerStart === null) {
       if (startingMeter === undefined || startingMeter === '') {
         return res.status(400).json({ success: false, message: 'Starting (pickup) meter reading is required — it was never recorded for this booking' });
@@ -822,10 +806,6 @@ const closeBooking = async (req, res) => {
     };
     const extraChargesTotal = Object.values(charges).reduce((a, b) => a + b, 0);
 
-    // Closing-time discount — a goodwill/negotiated discount the admin can
-    // apply when closing the booking, separate from any coupon discount
-    // already applied at creation (booking.discount). Only ever discounts
-    // the original rental fare, never the SLA/extra charges above.
     const rentalAmount = booking.bookingFare || 0;
     const effectiveDiscountType = discountType === 'percentage' ? 'percentage' : 'fixed';
     const rawDiscountValue = num(discountValue);
