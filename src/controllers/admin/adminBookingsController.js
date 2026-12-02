@@ -6,6 +6,7 @@ const { sendBookingConfirmedV2ToUser, notifyAdminNewBooking, sendBookingCancelle
 const { getFileUrl } = require('../../middleware/upload');
 const { buildBookedByCondition } = require('../../utils/bookedBy');
 const { startOfDay, endOfDay } = require('../../utils/dateRange');
+const lossService = require('../../services/lossService');
 
 const generateBookingId = () => {
   const ts = Date.now().toString().slice(-6);
@@ -615,6 +616,11 @@ const updateBooking = async (req, res) => {
       .populate('carId', 'name registrationNo type')
       .populate('cityId', 'name');
     if (!booking) return res.status(404).json({ success: false, message: 'Booking not found' });
+    // A payment recorded on a closed booking changes how much of its loss
+    // charges are recovered — re-sync its Loss Register records.
+    if (booking.closingBill?.closedAt && amountPaid !== undefined) {
+      await lossService.syncFromClosingBill(booking._id, req.admin);
+    }
     return res.json({ success: true, data: booking });
   } catch (error) {
     console.error('admin updateBooking error:', error);
@@ -872,11 +878,15 @@ const closeBooking = async (req, res) => {
       totalCharges, advancePaid, settlementAmount,
       notes: notes || '',
       closedAt: new Date(),
+      closedBy: req.admin ? { id: req.admin._id, name: req.admin.name } : undefined,
       refundPaid: existingRefundPaid,
       refundPaidAt: existingRefundPaidAt,
     };
 
     await booking.save();
+    // Damage / challan / fine lines become (or update) Loss Register records.
+    // Never throws — a loss-register problem must not fail the close.
+    await lossService.syncFromClosingBill(booking, req.admin);
     const populated = await Booking.findById(booking._id)
       .populate('userId', 'name mobile email')
       .populate('carId', 'name registrationNo type')

@@ -27,6 +27,7 @@ const BookingSchema = new mongoose.Schema({
     screenshotUrl: { type: String },
     note: { type: String },
     recordedAt: { type: Date, default: Date.now },
+    paymentLinkId: { type: mongoose.Schema.Types.ObjectId, ref: 'PaymentLink' }, // paid via a Razorpay link
   }],
   paymentMode: {
     type: String,
@@ -106,6 +107,11 @@ const BookingSchema = new mongoose.Schema({
     settlementAmount: { type: Number },
     notes: { type: String },
     closedAt: { type: Date },
+    // Who closed (or last re-closed) the booking — for the discounts report.
+    closedBy: {
+      id: { type: mongoose.Schema.Types.ObjectId, ref: 'Admin' },
+      name: { type: String },
+    },
     billPdfUrl: { type: String },
     billSentAt: { type: Date },
     refundPaid: { type: Boolean, default: false },

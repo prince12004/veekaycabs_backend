@@ -37,6 +37,60 @@ const TempoBookingSchema = new mongoose.Schema({
   cancelledAt: { type: Date },
   refundAmount: { type: Number, default: 0 },
   notes: { type: String },
+  // Final settlement when the Tempo comes back — same idea as a car
+  // booking's closing bill. Damage/challan/fine lines feed the Loss Register.
+  closingBill: {
+    startingMeter: { type: Number },
+    closingMeter: { type: Number },
+    totalKms: { type: Number },
+    kmsLimit: { type: Number },
+    extraKms: { type: Number },
+    extraKmRate: { type: Number },
+    extraKmCharges: { type: Number, default: 0 },
+    actualReturnTime: { type: Date },
+    lateHours: { type: Number, default: 0 },
+    lateHourRate: { type: Number, default: 0 },
+    lateCharges: { type: Number, default: 0 },
+    tripFare: { type: Number, default: 0 },          // fare for the trip itself, excl. deposit
+    tollCharges: { type: Number, default: 0 },
+    parkingCharges: { type: Number, default: 0 },
+    allStateChallan: { type: Number, default: 0 },
+    overspeedingFine: { type: Number, default: 0 },
+    fuelCharges: { type: Number, default: 0 },
+    damageCharges: { type: Number, default: 0 },
+    cleaningCharges: { type: Number, default: 0 },
+    discountAmount: { type: Number, default: 0 },
+    totalCharges: { type: Number },
+    advancePaid: { type: Number },
+    settlementAmount: { type: Number },              // + customer owes, − refund owed
+    notes: { type: String },
+    closedAt: { type: Date },
+    closedBy: {
+      id: { type: mongoose.Schema.Types.ObjectId, ref: 'Admin' },
+      name: { type: String },
+    },
+    refundPaid: { type: Boolean, default: false },
+    refundPaidAt: { type: Date },
+    billPdfUrl: { type: String },
+    billSentAt: { type: Date },
+  },
+  dentDetectionResult: {
+    newDamageFound: { type: Boolean },
+    damageCount: { type: Number },
+    damages: [{ location: { type: String }, type: { type: String }, severity: { type: String }, description: { type: String } }],
+    partsChecked: [{
+      part: { type: String },
+      pickupStatus: { type: String, enum: ['ok', 'minor_mark', 'damaged', 'not_visible'] },
+      returnStatus: { type: String, enum: ['ok', 'minor_mark', 'damaged', 'not_visible'] },
+      newDamage: { type: Boolean, default: false },
+      lowConfidence: { type: Boolean, default: false },
+      note: { type: String },
+    }],
+    summary: { type: String },
+    confidenceNote: { type: String },
+    analyzedAt: { type: Date },
+    model: { type: String },
+  },
   isDeleted: { type: Boolean, default: false }, // soft-delete — admin "Delete" hides from lists, never wipes the record
 }, { timestamps: true });
 

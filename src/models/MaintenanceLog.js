@@ -11,6 +11,8 @@ const MaintenanceLogSchema = new mongoose.Schema({
   odometer: { type: Number },
   remark: { type: String, trim: true },
   date: { type: Date, default: Date.now, required: true },
+  // The Loss Management record this repair bill pays for, if any.
+  lossRecordId: { type: mongoose.Schema.Types.ObjectId, ref: 'LossRecord' },
 }, { timestamps: true });
 
 MaintenanceLogSchema.index({ carId: 1, date: -1 });

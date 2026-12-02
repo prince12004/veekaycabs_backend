@@ -22,6 +22,23 @@ const TempoTravellerSchema = new mongoose.Schema({
   showOnTop: { type: Boolean, default: false },
   slug: { type: String, unique: true },
   features: [String],
+  // Pending traffic challans from the last QuickEKYC check (same shape as Car.challanCheck).
+  challanCheck: {
+    status: { type: String, enum: ['checked', 'failed', 'not_run'], default: 'not_run' },
+    totalChallans: { type: Number, default: 0 },
+    totalPendingAmount: { type: Number, default: 0 },
+    challans: [{
+      challanNumber: { type: String },
+      challanDate: { type: Date },
+      amount: { type: Number },
+      status: { type: String },
+      offense: { type: String },
+      location: { type: String },
+    }],
+    raw: { type: mongoose.Schema.Types.Mixed },
+    analyzedAt: { type: Date },
+    error: { type: String },
+  },
 }, { timestamps: true });
 
 TempoTravellerSchema.pre('save', function (next) {

@@ -330,7 +330,12 @@ const notifyAdminNewContact = async (contact) => {
   return Promise.all(getAdminMobiles().map((mobile) => sendSessionMessage(mobile, msg)));
 };
 
+// Free-text alert to every configured admin number (same channel as the
+// new-booking / new-contact alerts).
+const notifyAdmins = (message) => Promise.all(getAdminMobiles().map((mobile) => sendSessionMessage(mobile, message)));
+
 module.exports = {
+  notifyAdmins,
   sendWhatsAppMessage,
   sendSessionMessage,
   sendTemplateMessage,

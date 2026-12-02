@@ -6,6 +6,7 @@ const City = require('../../models/City');
 const ContactRequest = require('../../models/ContactRequest');
 const Refund = require('../../models/Refund');
 const TempoBooking = require('../../models/TempoBooking');
+const LossRecord = require('../../models/LossRecord');
 
 // GET /api/admin/dashboard/stats
 const getDashboardStats = async (req, res) => {
@@ -290,6 +291,7 @@ const getSidebarCounts = async (req, res) => {
       pendingKyc,
       newContacts,
       totalCars,
+      recoveryQueue,
     ] = await Promise.all([
       // The "All Bookings" nav badge — matches the page it labels, so it
       // must be every non-deleted booking, not just ones still 'confirmed'.
@@ -297,11 +299,16 @@ const getSidebarCounts = async (req, res) => {
       User.countDocuments({ kycStatus: 'pending' }),
       ContactRequest.countDocuments({ status: 'new' }),
       Car.countDocuments({ isDeleted: { $ne: true } }),
+      // Same filter as the Loss Management "Recovery Queue" page.
+      LossRecord.countDocuments({
+        isDeleted: { $ne: true }, userId: { $ne: null }, companyLiability: { $ne: true },
+        outstanding: { $gt: 0 }, status: { $in: ['open', 'recovering'] },
+      }),
     ]);
 
     return res.json({
       success: true,
-      data: { pendingBookings: totalBookings, pendingKyc, newContacts, totalCars },
+      data: { pendingBookings: totalBookings, pendingKyc, newContacts, totalCars, recoveryQueue },
     });
   } catch (error) {
     return res.status(500).json({ success: false });

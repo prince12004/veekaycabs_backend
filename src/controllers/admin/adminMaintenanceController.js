@@ -1,5 +1,18 @@
 const MaintenanceLog = require('../../models/MaintenanceLog');
 const Car = require('../../models/Car');
+const LossRecord = require('../../models/LossRecord');
+const lossService = require('../../services/lossService');
+
+// Optional Loss Management link sent with a maintenance entry:
+// undefined = leave as is, '' = unlink, an id = link to that loss.
+const resolveLossLink = async (lossRecordId, carId) => {
+  if (lossRecordId === undefined) return { skip: true };
+  if (lossRecordId === '' || lossRecordId === null) return { id: null };
+  const loss = await LossRecord.findOne({ _id: lossRecordId, isDeleted: { $ne: true } }).select('carId').lean();
+  if (!loss) return { error: 'Loss record not found' };
+  if (String(loss.carId) !== String(carId)) return { error: 'That loss record is for a different car' };
+  return { id: loss._id };
+};
 
 // GET /api/admin/maintenance?carId=&category=&month=YYYY-MM&page=&limit=
 const getAll = async (req, res) => {
@@ -86,6 +99,8 @@ const create = async (req, res) => {
 
     const car = await Car.findById(carId);
     if (!car) return res.status(404).json({ success: false, message: 'Car not found' });
+    const link = await resolveLossLink(req.body.lossRecordId, carId);
+    if (link.error) return res.status(400).json({ success: false, message: link.error });
 
     const log = await MaintenanceLog.create({
       carId,
@@ -95,6 +110,8 @@ const create = async (req, res) => {
       remark,
       date: date || new Date(),
     });
+
+    if (!link.skip && link.id) await lossService.linkRepairBill(log, link.id, req.admin);
 
     // Keep the car's odometer in sync if this entry reports a newer reading
     if (odometer && odometer > (car.odometer || 0)) {
@@ -119,11 +136,19 @@ const update = async (req, res) => {
       if (req.body[field] !== undefined) updates[field] = req.body[field];
     });
 
-    const log = await MaintenanceLog.findByIdAndUpdate(req.params.id, updates, { new: true, runValidators: true })
-      .populate('carId', 'name registrationNo');
-    if (!log) return res.status(404).json({ success: false, message: 'Entry not found' });
+    const existing = await MaintenanceLog.findById(req.params.id).select('carId').lean();
+    if (!existing) return res.status(404).json({ success: false, message: 'Entry not found' });
+    const link = await resolveLossLink(req.body.lossRecordId, existing.carId);
+    if (link.error) return res.status(400).json({ success: false, message: link.error });
 
-    return res.json({ success: true, data: log });
+    const log = await MaintenanceLog.findByIdAndUpdate(req.params.id, updates, { new: true, runValidators: true });
+    if (!log) return res.status(404).json({ success: false, message: 'Entry not found' });
+    // Re-link (or just re-total, if the amount changed) the loss it pays for.
+    if (!link.skip) await lossService.linkRepairBill(log, link.id, req.admin);
+    else if (log.lossRecordId && updates.amount !== undefined) await lossService.recomputeRepairCost(log.lossRecordId, req.admin, 'Repair bill amount changed');
+
+    const populated = await MaintenanceLog.findById(log._id).populate('carId', 'name registrationNo');
+    return res.json({ success: true, data: populated });
   } catch (error) {
     console.error('admin updateMaintenanceLog error:', error);
     return res.status(500).json({ success: false, message: 'Failed to update maintenance entry' });
@@ -135,6 +160,7 @@ const remove = async (req, res) => {
   try {
     const log = await MaintenanceLog.findByIdAndDelete(req.params.id);
     if (!log) return res.status(404).json({ success: false, message: 'Entry not found' });
+    if (log.lossRecordId) await lossService.recomputeRepairCost(log.lossRecordId, req.admin, `${log.category} bill deleted`);
     return res.json({ success: true, message: 'Maintenance entry deleted' });
   } catch (error) {
     console.error('admin deleteMaintenanceLog error:', error);

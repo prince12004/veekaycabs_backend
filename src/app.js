@@ -46,6 +46,8 @@ const adminWhatsappRoutes = require('./routes/admin/whatsapp');
 const adminVehicleVerificationRoutes = require('./routes/admin/vehicleVerification');
 const adminGpsRoutes = require('./routes/admin/gps');
 const adminMaintenanceRoutes = require('./routes/admin/maintenance');
+const adminLossesRoutes = require('./routes/admin/losses');
+const adminPaymentLinksRoutes = require('./routes/admin/paymentLinks');
 const adminTeamRoutes = require('./routes/admin/team');
 const adminEditorUploadRoutes = require('./routes/admin/editorUploads');
 const tempoRoutes = require('./routes/tempo');
@@ -136,6 +138,8 @@ app.use('/api/admin/whatsapp', adminWhatsappRoutes);
 app.use('/api/admin/vehicle-verification', adminVehicleVerificationRoutes);
 app.use('/api/admin/gps', adminGpsRoutes);
 app.use('/api/admin/maintenance', adminMaintenanceRoutes);
+app.use('/api/admin/losses', adminLossesRoutes);
+app.use('/api/admin/payment-links', adminPaymentLinksRoutes);
 
 // Health check
 app.get('/health', (req, res) =>

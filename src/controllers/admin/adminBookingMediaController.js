@@ -7,6 +7,7 @@ const UserDocument = require('../../models/UserDocument');
 const User = require('../../models/User');
 const { getFileUrl } = require('../../middleware/upload');
 const { sendCarDocsToCustomer } = require('../../services/whatsapp');
+const lossService = require('../../services/lossService');
 
 cloudinary.config({
   cloud_name: process.env.CLOUDINARY_CLOUD_NAME,
@@ -289,6 +290,20 @@ Respond with ONLY a valid JSON object — no markdown formatting, no commentary 
   "confidenceNote": string
 }`;
 
+// Tempo Travellers are passenger vans — different panels than a hatchback/sedan.
+const TEMPO_PART_CHECKLIST = [
+  'front_bumper', 'rear_bumper', 'hood', 'roof',
+  'front_left_door', 'front_right_door', 'left_sliding_door', 'right_sliding_door',
+  'left_side_panel', 'right_side_panel', 'rear_door',
+  'left_mirror', 'right_mirror', 'windshield', 'rear_glass', 'headlights', 'taillights',
+  'left_wheels_tyres', 'right_wheels_tyres', 'interior_seats',
+];
+const TEMPO_DENT_PROMPT = DENT_DETECTION_SYSTEM_PROMPT
+  .split(CAR_PART_CHECKLIST.join(', ')).join(TEMPO_PART_CHECKLIST.join(', '))
+  + `
+
+Note: the vehicle is a Tempo Traveller (a 9–26 seat passenger van), not a car. Panels are larger and it has sliding or rear doors; "interior_seats" means the passenger seats and cabin trim (tears, stains, broken fittings). "left_wheels_tyres" and "right_wheels_tyres" cover all wheels/tyres/rims visible on that side.`;
+
 const parseDentJson = (text) => {
   try {
     const match = text.match(/\{[\s\S]*\}/);
@@ -297,6 +312,84 @@ const parseDentJson = (text) => {
   } catch {
     return null;
   }
+};
+
+// Compares pickup vs return media with Claude vision against a part checklist
+// (cars and Tempo Travellers use different ones). Returns { result } or
+// { error: { status, message } } — the caller saves and responds.
+const analyzeDentMedia = async ({ pickupMedia, returnMedia, checklist, prompt }) => {
+    const pickupUrls = pickupMedia.flatMap((m) => m.urls).flatMap(buildFrameUrls).filter(Boolean).slice(0, 6);
+    const returnUrls = returnMedia.flatMap((m) => m.urls).flatMap(buildFrameUrls).filter(Boolean).slice(0, 6);
+
+    if (!pickupUrls.length || !returnUrls.length) {
+      return { error: { status: 400, message: 'Could not process pickup/return media for analysis. Make sure Cloudinary is configured.' } };
+    }
+
+    const anthropic = new Anthropic({ apiKey: process.env.ANTHROPIC_API_KEY });
+    const message = await anthropic.messages.create({
+      model: DENT_DETECTION_MODEL,
+      max_tokens: 3000,
+      system: prompt,
+      messages: [{
+        role: 'user',
+        content: [
+          { type: 'text', text: 'PICKUP photos — condition of the car BEFORE the rental:' },
+          ...pickupUrls.map((url) => ({ type: 'image', source: { type: 'url', url } })),
+          { type: 'text', text: 'RETURN photos — condition of the car AFTER the rental:' },
+          ...returnUrls.map((url) => ({ type: 'image', source: { type: 'url', url } })),
+          { type: 'text', text: 'Go through the part checklist for both pickup and return and respond with the JSON object only.' },
+        ],
+      }],
+    });
+
+    const rawText = message.content?.find((b) => b.type === 'text')?.text || '';
+    const parsed = parseDentJson(rawText);
+    if (!parsed) {
+      return { error: { status: 502, message: 'AI response could not be parsed. Try re-running.' } };
+    }
+
+    // Validate/repair the model's partsChecked array against the canonical
+    // checklist — guarantees a complete, predictable array regardless of
+    // model compliance, and keeps the new-vs-pre-existing call out of the
+    // model's hands (see computeNewDamage above).
+    const reportedByPart = new Map(
+      (Array.isArray(parsed.partsChecked) ? parsed.partsChecked : []).map((p) => [p.part, p])
+    );
+    const unknownParts = [...reportedByPart.keys()].filter((p) => !checklist.includes(p));
+    if (reportedByPart.size !== checklist.length || unknownParts.length) {
+      console.warn(
+        `runDentDetection: model returned ${reportedByPart.size}/${checklist.length} parts` +
+        (unknownParts.length ? `, unknown ids: ${unknownParts.join(', ')}` : '')
+      );
+    }
+
+    const partsChecked = checklist.map((part) => {
+      const reported = reportedByPart.get(part);
+      const pickupStatus = reported?.pickupStatus in PART_STATUS_RANK ? reported.pickupStatus : 'not_visible';
+      const returnStatus = reported?.returnStatus in PART_STATUS_RANK ? reported.returnStatus : 'not_visible';
+      const note = reported ? (reported.matchNote || '') : 'model did not report this part';
+      const { newDamage, lowConfidence } = computeNewDamage(pickupStatus, returnStatus);
+      return { part, pickupStatus, returnStatus, newDamage, lowConfidence, note };
+    });
+
+    const flaggedParts = partsChecked.filter((p) => p.newDamage);
+
+    const result = {
+      newDamageFound: flaggedParts.length > 0,
+      damageCount: flaggedParts.length,
+      damages: flaggedParts.map((p) => ({
+        location: humanizePart(p.part),
+        type: p.returnStatus === 'damaged' ? 'damage' : 'minor mark',
+        severity: p.returnStatus === 'damaged' ? 'moderate' : 'minor',
+        description: p.note,
+      })),
+      partsChecked,
+      summary: parsed.summary || '',
+      confidenceNote: parsed.confidenceNote || '',
+      analyzedAt: new Date(),
+      model: DENT_DETECTION_MODEL,
+    };
+  return { result };
 };
 
 // ─── POST /api/admin/bookings/:id/dent-detection ─────────────────────────────
@@ -323,80 +416,14 @@ const runDentDetection = async (req, res) => {
     if (!pickupMedia.length) return res.status(400).json({ success: false, message: 'No pickup photos/video uploaded yet.' });
     if (!returnMedia.length) return res.status(400).json({ success: false, message: 'No return photos/video uploaded yet.' });
 
-    const pickupUrls = pickupMedia.flatMap((m) => m.urls).flatMap(buildFrameUrls).filter(Boolean).slice(0, 6);
-    const returnUrls = returnMedia.flatMap((m) => m.urls).flatMap(buildFrameUrls).filter(Boolean).slice(0, 6);
-
-    if (!pickupUrls.length || !returnUrls.length) {
-      return res.status(400).json({ success: false, message: 'Could not process pickup/return media for analysis. Make sure Cloudinary is configured.' });
-    }
-
-    const anthropic = new Anthropic({ apiKey: process.env.ANTHROPIC_API_KEY });
-    const message = await anthropic.messages.create({
-      model: DENT_DETECTION_MODEL,
-      max_tokens: 3000,
-      system: DENT_DETECTION_SYSTEM_PROMPT,
-      messages: [{
-        role: 'user',
-        content: [
-          { type: 'text', text: 'PICKUP photos — condition of the car BEFORE the rental:' },
-          ...pickupUrls.map((url) => ({ type: 'image', source: { type: 'url', url } })),
-          { type: 'text', text: 'RETURN photos — condition of the car AFTER the rental:' },
-          ...returnUrls.map((url) => ({ type: 'image', source: { type: 'url', url } })),
-          { type: 'text', text: 'Go through the part checklist for both pickup and return and respond with the JSON object only.' },
-        ],
-      }],
-    });
-
-    const rawText = message.content?.find((b) => b.type === 'text')?.text || '';
-    const parsed = parseDentJson(rawText);
-    if (!parsed) {
-      return res.status(502).json({ success: false, message: 'AI response could not be parsed. Try re-running.' });
-    }
-
-    // Validate/repair the model's partsChecked array against the canonical
-    // checklist — guarantees a complete, predictable array regardless of
-    // model compliance, and keeps the new-vs-pre-existing call out of the
-    // model's hands (see computeNewDamage above).
-    const reportedByPart = new Map(
-      (Array.isArray(parsed.partsChecked) ? parsed.partsChecked : []).map((p) => [p.part, p])
-    );
-    const unknownParts = [...reportedByPart.keys()].filter((p) => !CAR_PART_CHECKLIST.includes(p));
-    if (reportedByPart.size !== CAR_PART_CHECKLIST.length || unknownParts.length) {
-      console.warn(
-        `runDentDetection: model returned ${reportedByPart.size}/${CAR_PART_CHECKLIST.length} parts` +
-        (unknownParts.length ? `, unknown ids: ${unknownParts.join(', ')}` : '')
-      );
-    }
-
-    const partsChecked = CAR_PART_CHECKLIST.map((part) => {
-      const reported = reportedByPart.get(part);
-      const pickupStatus = reported?.pickupStatus in PART_STATUS_RANK ? reported.pickupStatus : 'not_visible';
-      const returnStatus = reported?.returnStatus in PART_STATUS_RANK ? reported.returnStatus : 'not_visible';
-      const note = reported ? (reported.matchNote || '') : 'model did not report this part';
-      const { newDamage, lowConfidence } = computeNewDamage(pickupStatus, returnStatus);
-      return { part, pickupStatus, returnStatus, newDamage, lowConfidence, note };
-    });
-
-    const flaggedParts = partsChecked.filter((p) => p.newDamage);
-
-    const result = {
-      newDamageFound: flaggedParts.length > 0,
-      damageCount: flaggedParts.length,
-      damages: flaggedParts.map((p) => ({
-        location: humanizePart(p.part),
-        type: p.returnStatus === 'damaged' ? 'damage' : 'minor mark',
-        severity: p.returnStatus === 'damaged' ? 'moderate' : 'minor',
-        description: p.note,
-      })),
-      partsChecked,
-      summary: parsed.summary || '',
-      confidenceNote: parsed.confidenceNote || '',
-      analyzedAt: new Date(),
-      model: DENT_DETECTION_MODEL,
-    };
+    const analysis = await analyzeDentMedia({ pickupMedia, returnMedia, checklist: CAR_PART_CHECKLIST, prompt: DENT_DETECTION_SYSTEM_PROMPT });
+    if (analysis.error) return res.status(analysis.error.status).json({ success: false, message: analysis.error.message });
+    const result = analysis.result;
 
     booking.dentDetectionResult = result;
     await booking.save();
+    // New damage → open a Loss Register record (no-op if one exists). Never throws.
+    await lossService.createFromDentDetection(booking, req.admin);
 
     return res.json({ success: true, data: result, cached: false });
   } catch (error) {
@@ -524,6 +551,10 @@ const deleteBookingMedia = async (req, res) => {
 };
 
 module.exports = {
+  analyzeDentMedia,
+  TEMPO_PART_CHECKLIST,
+  TEMPO_DENT_PROMPT,
+  isAnthropicConfigured,
   uploadBookingMedia,
   getBookingMedia,
   deleteBookingMedia,

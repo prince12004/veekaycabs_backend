@@ -53,6 +53,16 @@ const startServer = async () => {
         { isActive: true, isDeleted: { $ne: true }, 'inactivePeriod.from': { $lte: now } },
         { $set: { isActive: false } }
       );
+      // Close their downtime-log entries at the scheduled end before the
+      // window (inactivePeriod) is wiped below.
+      const dueBack = await Car.find(
+        { isActive: false, isDeleted: { $ne: true }, 'inactivePeriod.to': { $lt: now } },
+        'inactivePeriod.to'
+      ).lean();
+      if (dueBack.length) {
+        const { closeDowntime } = require('./services/downtimeService');
+        for (const c of dueBack) await closeDowntime(c._id, c.inactivePeriod.to, 'Schedule');
+      }
       const wentActive = await Car.updateMany(
         { isActive: false, isDeleted: { $ne: true }, 'inactivePeriod.to': { $lt: now } },
         { $set: { isActive: true }, $unset: { inactivePeriod: 1 } }
@@ -97,6 +107,43 @@ const startServer = async () => {
       console.error('[Cron] Error sending pickup reminders:', err.message);
     }
   });
+
+  // Cron: Daily 11:00 IST — Loss Management. WhatsApp payment reminders for
+  // customer-owed losses (3, 7 and 15 days after a record opens; does nothing
+  // until AISENSY_LOSS_REMINDER_CAMPAIGN is set), and backfill the downtime
+  // log for any car that's off the road without an entry.
+  cron.schedule('0 11 * * *', async () => {
+    try {
+      const { runScheduledReminders } = require('./services/lossService');
+      const { syncOpenEntries } = require('./services/downtimeService');
+      await syncOpenEntries();
+      const { sent, skipped } = await runScheduledReminders();
+      if (sent || skipped) console.log(`[Cron] Loss reminders: sent ${sent}${skipped ? ` (${skipped})` : ''}`);
+      // Closing-bill balances still unpaid after the grace period → Unpaid Dues.
+      const { sweepUnpaidDues } = require('./services/lossService');
+      const dues = await sweepUnpaidDues();
+      if (dues.flagged || dues.skipped) console.log('[Cron] Unpaid dues:', JSON.stringify(dues));
+      // Safety net for payment links whose webhook was missed / not set up.
+      const { refreshOpenLinks } = require('./services/paymentLinkService');
+      const links = await refreshOpenLinks();
+      if (links.checked) console.log(`[Cron] Payment links checked: ${links.checked}, newly paid: ${links.paid}`);
+    } catch (err) {
+      console.error('[Cron] Error running loss reminders:', err.message);
+    }
+  }, { timezone: 'Asia/Kolkata' });
+
+  // Cron: Daily 03:00 IST — automatic challan checks for cars not checked in
+  // CHALLAN_AUTO_CHECK_DAYS (default 7, 0 = off). New unpaid challans go
+  // straight to the Loss Register, matched to the booking on their date.
+  cron.schedule('0 3 * * *', async () => {
+    try {
+      const { run } = require('./services/challanAutoCheck');
+      const out = await run();
+      console.log('[Cron] Challan auto-check:', JSON.stringify(out));
+    } catch (err) {
+      console.error('[Cron] Error in challan auto-check:', err.message);
+    }
+  }, { timezone: 'Asia/Kolkata' });
 
   // Seed initial cities if none exist
   const City = require('./models/City');

@@ -345,7 +345,7 @@ const getSettlementsReport = async (req, res) => {
     const dateFilter = dateConditions.length ? { $and: dateConditions } : {};
     const notDeleted = { isDeleted: { $ne: true } };
 
-    const [bookings, statusAgg, closedCount] = await Promise.all([
+    const [bookings, statusAgg, closedCount, tempoBookings] = await Promise.all([
       Booking.find({ ...notDeleted, ...dateFilter, status: { $ne: 'cancelled' } })
         .select('bookingId userId carId status totalAmount amountPaid balanceDue closingBill bookedBy')
         .populate('userId', 'name mobile')
@@ -356,6 +356,12 @@ const getSettlementsReport = async (req, res) => {
         { $group: { _id: '$status', count: { $sum: 1 } } },
       ]),
       Booking.countDocuments({ ...notDeleted, ...dateFilter, 'closingBill.closedAt': { $exists: true } }),
+      // Tempo Traveller bookings share these lists (kind: 'tempo').
+      require('../../models/TempoBooking').find({ ...notDeleted, ...dateFilter, status: { $ne: 'cancelled' } })
+        .select('bookingId userId tempoId status totalAmount amountPaid balanceDue closingBill')
+        .populate('userId', 'name mobile')
+        .populate('tempoId', 'name registrationNo')
+        .sort({ createdAt: -1 }),
     ]);
 
     const statusCounts = { pending: 0, confirmed: 0, active: 0, completed: 0, cancelled: 0 };
@@ -393,13 +399,41 @@ const getSettlementsReport = async (req, res) => {
         totalPendingCollection += b.balanceDue;
       }
     }
+    for (const b of tempoBookings) {
+      const isClosed = !!b.closingBill?.closedAt;
+      const row = {
+        kind: 'tempo',
+        bookingId: b._id,
+        bookingCode: b.bookingId,
+        customer: b.userId?.name || 'Unknown',
+        mobile: b.userId?.mobile || '',
+        car: b.tempoId?.name || '',
+        regNo: b.tempoId?.registrationNo || '',
+        status: b.status,
+        closed: isClosed,
+        bookedBy: '',
+      };
+      if (isClosed) {
+        const amount = b.closingBill.settlementAmount || 0;
+        if (amount > 0) {
+          pendingCollection.push({ ...row, amount });
+          totalPendingCollection += amount;
+        } else if (amount < 0 && !b.closingBill.refundPaid) {
+          pendingRefunds.push({ ...row, amount: Math.abs(amount) });
+          totalPendingRefunds += Math.abs(amount);
+        }
+      } else if ((b.balanceDue || 0) > 0) {
+        pendingCollection.push({ ...row, amount: b.balanceDue });
+        totalPendingCollection += b.balanceDue;
+      }
+    }
     pendingCollection.sort((a, b) => b.amount - a.amount);
 
     return res.json({
       success: true,
       data: {
         statusCounts,
-        closedCount,
+        closedCount: closedCount + tempoBookings.filter((b) => b.closingBill?.closedAt).length,
         pendingCollection,
         pendingRefunds,
         totalPendingCollection,

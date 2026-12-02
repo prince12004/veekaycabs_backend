@@ -70,6 +70,10 @@ exports.toggleTempoStatus = async (req, res) => {
     if (!tempo) return res.status(404).json({ success: false, message: 'Tempo not found' });
     tempo.isActive = !tempo.isActive;
     await tempo.save();
+    // A hidden Tempo is off the road — log it for the Loss Dashboard's downtime report.
+    const downtime = require('../../services/downtimeService');
+    if (tempo.isActive) await downtime.closeDowntime(tempo._id, new Date(), req.admin?.name || 'Admin', 'tempo');
+    else await downtime.openDowntime(tempo._id, { reason: 'Hidden from the website' }, req.admin, 'tempo');
     res.json({ success: true, data: { isActive: tempo.isActive }, message: `Tempo ${tempo.isActive ? 'shown' : 'hidden'}` });
   } catch (err) {
     res.status(500).json({ success: false, message: err.message });

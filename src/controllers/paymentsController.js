@@ -173,6 +173,22 @@ const razorpayWebhook = async (req, res) => {
       }
     }
 
+    // Razorpay payment links (admin Payment Links / loss recovery).
+    if (typeof eventType === 'string' && eventType.startsWith('payment_link.')) {
+      const { handleWebhook } = require('../services/paymentLinkService');
+      await handleWebhook(eventType, event.payload);
+    }
+
+    // Chargebacks / disputes → Loss Management.
+    if (typeof eventType === 'string' && eventType.startsWith('payment.dispute.')) {
+      try {
+        await require('../services/chargebackService').handleWebhook(eventType, event.payload);
+      } catch (disputeErr) {
+        // Don't make Razorpay retry the whole webhook over this; it's logged.
+        console.error('Dispute webhook error:', disputeErr);
+      }
+    }
+
     if (eventType === 'refund.processed') {
       const refundEntity = event.payload.refund.entity;
       await Refund.findOneAndUpdate(

@@ -1,6 +1,8 @@
 const Car = require('../../models/Car');
+const TempoTraveller = require('../../models/TempoTraveller');
 const VehicleCheck = require('../../models/VehicleCheck');
 const { isQuickEkycConfigured, isSurepassConfigured, isRcConfigured, verifyRC, checkChallan } = require('../../services/quickekyc');
+const lossService = require('../../services/lossService');
 
 const parseDate = (d) => {
   if (!d) return null;
@@ -149,7 +151,11 @@ const checkCarChallan = async (req, res) => {
     car.challanCheck = normalized;
     await car.save();
 
-    return res.json({ success: true, data: normalized, cached: false });
+    // Unpaid challans → Loss Register, matched to the booking that had the
+    // car on the challan date. Never throws.
+    const lossRecords = await lossService.processChallanCheck(car, normalized, req.admin);
+
+    return res.json({ success: true, data: normalized, cached: false, lossRecords });
   } catch (error) {
     console.error('checkCarChallan error:', error);
     return res.status(500).json({ success: false, message: 'Challan check failed' });
@@ -238,7 +244,21 @@ const checkChallanStandalone = async (req, res) => {
     entry.challanCheck = normalized;
     await entry.save();
 
-    return res.json({ success: true, data: normalized, cached: false });
+    // Only fleet vehicles (cars and Tempo Travellers) have bookings to match challans against.
+    const fleetCar = await Car.findOne({ registrationNo }).select('_id cityId').lean();
+    let lossRecords;
+    if (fleetCar) {
+      lossRecords = await lossService.processChallanCheck(fleetCar, normalized, req.admin);
+    } else {
+      const fleetTempo = await TempoTraveller.findOne({ registrationNo });
+      if (fleetTempo) {
+        fleetTempo.challanCheck = normalized; // keeps the nightly job from re-checking it today
+        await fleetTempo.save();
+        lossRecords = await lossService.processChallanCheck(fleetTempo, normalized, req.admin, 'tempo');
+      }
+    }
+
+    return res.json({ success: true, data: normalized, cached: false, lossRecords });
   } catch (error) {
     console.error('checkChallanStandalone error:', error);
     return res.status(500).json({ success: false, message: 'Challan check failed' });
@@ -277,4 +297,4 @@ const listVehicleChecks = async (req, res) => {
   }
 };
 
-module.exports = { verifyCarRC, checkCarChallan, verifyRcStandalone, checkChallanStandalone, listVehicleChecks };
+module.exports = { verifyCarRC, checkCarChallan, verifyRcStandalone, checkChallanStandalone, listVehicleChecks, normalizeChallanResult };

@@ -1,4 +1,5 @@
 const Car = require('../../models/Car');
+const downtimeService = require('../../services/downtimeService');
 const { getFileUrl } = require('../../middleware/upload');
 
 const EXPIRY_ALERT_WINDOW_MS = 14 * 24 * 60 * 60 * 1000;
@@ -335,7 +336,7 @@ const toggleCarStatus = async (req, res) => {
       update = {
         $set: {
           // Stays active/bookable right up until the scheduled "from" date arrives.
-          isActive: !startsInFuture,
+          isActive: startsInFuture,
           inactivePeriod: {
             from: fromDate,
             to: toDate || undefined,
@@ -349,6 +350,15 @@ const toggleCarStatus = async (req, res) => {
     }
 
     const car = await Car.findByIdAndUpdate(req.params.id, update, { new: true });
+
+    // Downtime log for the Loss Dashboard (never throws).
+    if (willActivate) {
+      await downtimeService.closeDowntime(car._id, new Date(), req.admin?.name || 'Admin');
+    } else {
+      await downtimeService.openDowntime(car._id, {
+        from: car.inactivePeriod?.from, plannedTo: car.inactivePeriod?.to, reason: car.inactivePeriod?.reason,
+      }, req.admin);
+    }
 
     return res.json({
       success: true,
