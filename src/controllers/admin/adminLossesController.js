@@ -870,7 +870,7 @@ const downtime = async (req, res) => {
 // ─── GET /api/admin/losses/reminders/config ──────────────────────────────────
 const reminderConfig = async (req, res) => res.json({
   success: true,
-  data: { configured: lossService.remindersConfigured(), scheduleDays: lossService.REMINDER_SCHEDULE_DAYS },
+  data: { configured: lossService.remindersConfigured(), scheduleDays: lossService.reminderScheduleDays() },
 });
 
 // ─── POST /api/admin/losses/:id/remind ───────────────────────────────────────

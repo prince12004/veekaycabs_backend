@@ -516,24 +516,28 @@ const syncClaimRecovery = async (claim, admin) => {
   return record;
 };
 
-// ─── WhatsApp reminders ──────────────────────────────────────────────────────
-// Sent through an AiSensy template, because a free-text message only reaches
-// customers who messaged us in the last 24h. The template must be created and
-// approved in AiSensy first; its campaign name goes in
-// AISENSY_LOSS_REMINDER_CAMPAIGN. Template variables:
+// goes in AISENSY_LOSS_REMINDER_CAMPAIGN. Template variables, in order:
 //   {{1}} customer name  {{2}} amount due  {{3}} what it is for  {{4}} booking ID
-const REMINDER_SCHEDULE_DAYS = [3, 7, 15]; // days after the record was opened
+// Days after a loss is recorded on which the scheduled reminders go out
+// (LOSS_REMINDER_DAYS="3,7,15" by default).
+const reminderScheduleDays = () => {
+  const days = String(process.env.LOSS_REMINDER_DAYS || '3,7,15')
+    .split(',').map((d) => Number(d.trim())).filter((d) => Number.isFinite(d) && d >= 0);
+  return days.length ? days : [3, 7, 15];
+};
 const reminderCampaign = () => (process.env.AISENSY_LOSS_REMINDER_CAMPAIGN || '').trim();
 const remindersConfigured = () => !!reminderCampaign();
 
+// Reads after "towards …" in the template, same wording as the WhatsApp
+// message the admin screens open.
 const typeWords = {
-  damage: 'vehicle damage', accident: 'accident damage', challan: 'traffic challan', unpaid_dues: 'pending dues',
-  fuel_shortfall: 'fuel shortfall', theft: 'loss of vehicle items', other: 'pending charges',
+  damage: 'vehicle damage', accident: 'accident damage', challan: 'a traffic challan', unpaid_dues: 'pending dues',
+  fuel_shortfall: 'fuel shortfall', theft: 'missing vehicle items', chargeback: 'a disputed payment', other: 'pending charges',
 };
 
 const reminderReason = (record) => {
   const base = typeWords[record.type] || 'pending charges';
-  return record.challan?.challanNumber ? `${base} (challan ${record.challan.challanNumber})` : base;
+  return record.challan?.challanNumber ? `${base} (challan no. ${record.challan.challanNumber})` : base;
 };
 
 const usableMobile = (m) => !!m && !String(m).startsWith('google_') && String(m).replace(/\D/g, '').length >= 10;
@@ -563,7 +567,9 @@ const sendReminder = async (recordOrId, admin, auto = false) => {
   addHistory(record, ok ? 'WhatsApp reminder sent' : 'WhatsApp reminder failed', admin,
     `${auto ? 'Scheduled' : 'Manual'} reminder for ${fmt(record.outstanding)}${ok ? '' : ` — ${result?.error || result?.reason || 'send failed'}`}`);
   await record.save();
-  return ok ? { success: true } : { success: false, error: String(result?.error || result?.reason || 'Send failed') };
+  // `retryable`: the send itself failed (e.g. the AiSensy template/campaign
+  // is wrong), as opposed to a problem with the record.
+  return ok ? { success: true } : { success: false, retryable: true, error: String(result?.error || result?.reason || 'Send failed') };
 };
 
 // Daily job: the next scheduled reminder for every open, customer-owed record
@@ -575,8 +581,10 @@ const runScheduledReminders = async () => {
   // At most one reminder per record per run: an old record catches up one
   // step a day instead of getting every overdue reminder at once.
   const touched = new Set();
-  for (let n = 0; n < REMINDER_SCHEDULE_DAYS.length; n += 1) {
-    const due = new Date(now - REMINDER_SCHEDULE_DAYS[n] * DAY_MS);
+  const schedule = reminderScheduleDays();
+  let failedInARow = 0;
+  for (let n = 0; n < schedule.length; n += 1) {
+    const due = new Date(now - schedule[n] * DAY_MS);
     const candidates = await LossRecord.find({
       isDeleted: { $ne: true },
       companyLiability: { $ne: true },
@@ -596,7 +604,17 @@ const runScheduledReminders = async () => {
       );
       if (!claimed) continue;
       const r = await sendReminder(c._id, null, true);
-      if (r.success) sent += 1;
+      if (r.success) {
+        sent += 1;
+        failedInARow = 0;
+      } else if (r.retryable) {
+        // A failed send mustn't use up this reminder — give the slot back so
+        // tomorrow's run tries again. Three failures in a row almost always
+        // mean the template/campaign is wrong, so stop instead of hammering.
+        await LossRecord.updateOne({ _id: c._id, autoReminderCount: n + 1 }, { $inc: { autoReminderCount: -1 } });
+        failedInARow += 1;
+        if (failedInARow >= 3) return { sent, skipped: 'stopped after 3 failed sends in a row — check the AiSensy template and campaign name' };
+      }
     }
   }
   return { sent };
@@ -611,7 +629,7 @@ module.exports = {
   sendReminder,
   runScheduledReminders,
   remindersConfigured,
-  REMINDER_SCHEDULE_DAYS,
+  reminderScheduleDays,
   addHistory,
   create,
   generateLossId,
