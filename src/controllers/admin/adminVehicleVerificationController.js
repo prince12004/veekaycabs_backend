@@ -3,6 +3,7 @@ const TempoTraveller = require('../../models/TempoTraveller');
 const VehicleCheck = require('../../models/VehicleCheck');
 const { isQuickEkycConfigured, isSurepassConfigured, isRcConfigured, verifyRC, checkChallan } = require('../../services/quickekyc');
 const lossService = require('../../services/lossService');
+const { parseChallanTime } = require('../../utils/challanTime');
 
 const parseDate = (d) => {
   if (!d) return null;
@@ -51,7 +52,8 @@ const normalizeChallanResult = (apiData) => {
   const rawList = apiData?.challan_data || [];
   const challans = (Array.isArray(rawList) ? rawList : []).map((c) => ({
     challanNumber: c.challan_no || null,
-    challanDate: c.challan_time ? new Date(c.challan_time) : null,
+    challanDate: parseChallanTime(c.challan_time).date,
+    timeKnown: parseChallanTime(c.challan_time).timeKnown, // used for the loss record; not stored on the car
     amount: Number(c.challan_amount) || 0,
     status: c.challan_status || null,
     offense: c.challan_info || null,

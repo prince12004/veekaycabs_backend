@@ -34,6 +34,7 @@ const resolveTarget = async ({ lossRecordId, bookingId, tempoBookingId }) => {
       .populate('userId', 'name mobile email').lean();
     if (!loss) throw new LinkError('Loss record not found');
     if (loss.companyLiability || !loss.userId) throw new LinkError('This loss has no customer to pay it');
+    if (LossRecord.needsMatchCheck(loss)) throw new LinkError('Confirm that this challan belongs to this customer first (open the record)');
     if ((loss.outstanding || 0) <= 0) throw new LinkError('Nothing is outstanding on this loss');
     const fromBill = loss.source === 'closing_bill';
     // Unpaid closing-bill money counts against the loss lines first, so the

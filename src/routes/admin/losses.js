@@ -15,6 +15,7 @@ const {
   deleteLoss,
   syncBooking,
   customerRisk,
+  verifyMatch,
   leakage,
   downtime,
   reminderConfig,
@@ -60,6 +61,7 @@ router.delete('/:id', superAdminOnly, deleteLoss);
 router.post('/:id/recoveries', canEdit, getUploader('loss-media').single('screenshot'), addRecovery);
 router.delete('/:id/recoveries/:rid', superAdminOnly, deleteRecovery);
 router.post('/:id/remind', canEdit, remind);
+router.post('/:id/verify-match', canEdit, verifyMatch);
 
 router.post('/:id/write-off', superAdminOnly, writeOff);
 router.post('/:id/write-off/reverse', superAdminOnly, reverseWriteOff);

@@ -391,6 +391,7 @@ const processChallanCheck = async (vehicle, challanCheck, admin, kind = 'car') =
         offence: c.offense || undefined,
         location: c.location || undefined,
         challanStatus: c.status || undefined,
+        timeKnown: c.timeKnown,
       };
 
       // If the closing bill already charged challans for this booking and
@@ -552,6 +553,7 @@ const sendReminder = async (recordOrId, admin, auto = false) => {
   if (!record || record.isDeleted) return { success: false, error: 'Loss record not found' };
   if (!remindersConfigured()) return { success: false, error: 'WhatsApp reminder template is not set up (AISENSY_LOSS_REMINDER_CAMPAIGN)' };
   if (record.companyLiability || !record.userId) return { success: false, error: 'No customer to remind' };
+  if (LossRecord.needsMatchCheck(record)) return { success: false, error: 'Confirm that this challan belongs to this customer first (open the record)' };
   if (record.outstanding <= 0) return { success: false, error: 'Nothing is outstanding' };
   if (!usableMobile(record.userId.mobile)) return { success: false, error: 'Customer has no mobile number' };
 
@@ -595,6 +597,7 @@ const runScheduledReminders = async () => {
       status: { $in: ['open', 'recovering'] },
       autoReminderCount: { $lt: n + 1 },
       createdAt: { $lte: due },
+      $nor: [LossRecord.UNVERIFIED_MATCH], // never auto-message an unconfirmed challan match
     }).select('_id autoReminderCount').limit(200).lean();
     for (const c of candidates) {
       if (touched.has(String(c._id))) continue;
@@ -622,7 +625,52 @@ const runScheduledReminders = async () => {
   return { sent };
 };
 
+// ─── Challan ↔ customer evidence ─────────────────────────────────────────────
+// What an admin needs to judge whether a date-matched challan really belongs
+// to that booking, with anything that makes the match doubtful.
+const NEAR_HANDOVER_MS = 6 * 60 * 60 * 1000;
+const matchEvidence = async (record) => {
+  const tempo = record.vehicleType === 'tempo';
+  const Model = tempo ? require('../models/TempoBooking') : Booking;
+  const bookingId = idOf(tempo ? record.tempoBookingId : record.bookingId);
+  const at = record.challan?.challanDate || record.incidentDate;
+  if (!bookingId || !at) return null;
+  const b = await Model.findById(bookingId)
+    .select('bookingId status startTime endTime closingBill.actualReturnTime pickupCondition.recordedAt returnCondition.recordedAt')
+    .lean();
+  if (!b) return null;
+  const actual = b.closingBill?.actualReturnTime;
+  const from = b.startTime;
+  const to = actual || b.endTime;
+  const t = new Date(at).getTime();
+  const warnings = [];
+  if (record.challan?.timeKnown === false) warnings.push('The challan data has only a date, not the time of day.');
+  if (t < new Date(from).getTime() || t > new Date(to).getTime()) warnings.push('The challan time is outside this booking.');
+  else {
+    if (t - new Date(from).getTime() < NEAR_HANDOVER_MS) warnings.push('The challan is within 6 hours of pickup — check when the vehicle was actually handed over.');
+    if (new Date(to).getTime() - t < NEAR_HANDOVER_MS) warnings.push('The challan is within 6 hours of return — check when the vehicle actually came back.');
+  }
+  if (!actual) warnings.push('The actual return time was never recorded; the scheduled end is being used.');
+  if (b.status !== 'completed') warnings.push(`The booking is still "${b.status}", not completed.`);
+  if (b.pickupCondition?.recordedAt && new Date(b.pickupCondition.recordedAt).getTime() > t) warnings.push('The pickup check was recorded after the challan time.');
+  if (b.returnCondition?.recordedAt && new Date(b.returnCondition.recordedAt).getTime() < t) warnings.push('The return check was recorded before the challan time.');
+  const others = await Model.countDocuments({
+    _id: { $ne: b._id }, [tempo ? 'tempoId' : 'carId']: idOf(tempo ? record.tempoId : record.carId),
+    isDeleted: { $ne: true }, status: { $in: ['confirmed', 'active', 'completed'] },
+    startTime: { $lte: new Date(t) }, endTime: { $gte: new Date(t) },
+  });
+  if (others) warnings.push(`${others} other booking(s) of this vehicle also cover the challan time.`);
+  return {
+    challanTime: at, timeKnown: record.challan?.timeKnown !== false, bookingCode: b.bookingId,
+    from, to, toIsActual: !!actual,
+    pickupRecordedAt: b.pickupCondition?.recordedAt || null, returnRecordedAt: b.returnCondition?.recordedAt || null,
+    warnings,
+  };
+};
+
 module.exports = {
+  matchEvidence,
+  findTempoBookingAt,
   sweepUnpaidDues,
   unpaidDuesAfterDays,
   recomputeRepairCost,

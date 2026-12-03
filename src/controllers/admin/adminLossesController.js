@@ -312,10 +312,13 @@ const recoveryQueue = async (req, res) => {
     // Same search as the Loss Register: loss ID, challan, customer, vehicle, booking.
     const { $or } = await buildFilter({ search: req.query.search });
     if ($or) filter.$or = $or;
+    const unverified = await LossRecord.countDocuments({ ...filter, ...LossRecord.UNVERIFIED_MATCH, status: filter.status });
+    if (req.query.verify === 'pending') filter.$and = [LossRecord.UNVERIFIED_MATCH];
+    else if (req.query.verify === 'ready') filter.$nor = [LossRecord.UNVERIFIED_MATCH];
 
     const [rows, count, sum] = await Promise.all([
       LossRecord.find(filter)
-        .select('lossId type status incidentDate description outstanding recoveredTotal estimatedCost actualCost customerCharged vehicleType carId tempoId userId bookingId tempoBookingId challan reminders')
+        .select('lossId type source status companyLiability incidentDate description outstanding recoveredTotal estimatedCost actualCost customerCharged vehicleType carId tempoId userId bookingId tempoBookingId challan reminders')
         .populate(POPULATE)
         .sort({ incidentDate: 1, _id: 1 })
         .skip((page - 1) * limit)
@@ -325,7 +328,7 @@ const recoveryQueue = async (req, res) => {
       LossRecord.aggregate([{ $match: filter }, { $group: { _id: null, total: { $sum: '$outstanding' } } }]),
     ]);
     // `count` and `total` cover everything that matches, not just this page.
-    return res.json({ success: true, data: rows, count, total: sum[0]?.total || 0, page, pages: Math.max(1, Math.ceil(count / limit)) });
+    return res.json({ success: true, data: rows, count, total: sum[0]?.total || 0, unverified, page, pages: Math.max(1, Math.ceil(count / limit)) });
   } catch (error) {
     console.error('admin losses recoveryQueue error:', error);
     return res.status(500).json({ success: false, message: 'Failed to load recovery queue' });
@@ -343,6 +346,7 @@ const getOne = async (req, res) => {
       .populate('writeOff.by', 'name')
       .lean();
     if (!record) return res.status(404).json({ success: false, message: 'Loss record not found' });
+    if (record.source === 'challan_check' && record.userId) record.match = await lossService.matchEvidence(record);
     return res.json({ success: true, data: record });
   } catch (error) {
     console.error('admin losses getOne error:', error);
@@ -507,9 +511,15 @@ const updateLoss = async (req, res) => {
     const record = await LossRecord.findOne({ _id: req.params.id, isDeleted: { $ne: true } });
     if (!record) return res.status(404).json({ success: false, message: 'Loss record not found' });
 
-    const before = { cost: record.cost(), status: record.status };
+    const before = { cost: record.cost(), status: record.status, booking: String(record.bookingId || record.tempoBookingId || '') };
     const err = await applyFields(record, req.body, false);
     if (err) return res.status(400).json({ success: false, message: err });
+    // An admin who picks the booking by hand has made the customer match themselves.
+    const bookingNow = String(record.bookingId || record.tempoBookingId || '');
+    if (record.source === 'challan_check' && bookingNow && bookingNow !== before.booking) {
+      record.set('challan.matchVerifiedAt', new Date());
+      record.set('challan.matchVerifiedBy', req.admin.name);
+    }
 
     const added = (req.files || []).map(getFileUrl).filter(Boolean);
     if (added.length) record.mediaUrls.push(...added);
@@ -690,6 +700,9 @@ const mobileVariants = (m) => {
   return ten.length === 10 ? [ten, `91${ten}`, `+91${ten}`, `0${ten}`] : [];
 };
 
+// Same test as LossRecord.UNVERIFIED_MATCH, for use inside $group.
+const UNVERIFIED_EXPR = { $and: [{ $eq: ['$source', 'challan_check'] }, { $eq: [{ $ifNull: ['$challan.matchVerifiedAt', null] }, null] }] };
+
 const customerRisk = async (req, res) => {
   try {
     let ids = String(req.query.userIds || '').split(',').map((x) => x.trim()).filter(isId);
@@ -716,9 +729,9 @@ const customerRisk = async (req, res) => {
           _id: '$userId',
           totalCount: { $sum: 1 },
           totalCost: { $sum: COST_EXPR },
-          outstanding: { $sum: { $cond: [{ $eq: ['$companyLiability', true] }, 0, '$outstanding'] } },
+          outstanding: { $sum: { $cond: [{ $or: [{ $eq: ['$companyLiability', true] }, UNVERIFIED_EXPR] }, 0, '$outstanding'] } },
           openCount: {
-            $sum: { $cond: [{ $and: [{ $gt: ['$outstanding', 0] }, { $ne: ['$companyLiability', true] }] }, 1, 0] },
+            $sum: { $cond: [{ $and: [{ $gt: ['$outstanding', 0] }, { $ne: ['$companyLiability', true] }, { $not: [UNVERIFIED_EXPR] }] }, 1, 0] },
           },
           // Chargebacks are filed as company liability (nobody is chased),
           // but they're still a red flag on the customer.
@@ -908,7 +921,37 @@ const remind = async (req, res) => {
   }
 };
 
+// ─── POST /api/admin/losses/:id/verify-match   { correct: true | false } ─────
+const verifyMatch = async (req, res) => {
+  try {
+    if (!isId(req.params.id)) return res.status(404).json({ success: false, message: 'Loss record not found' });
+    const record = await LossRecord.findOne({ _id: req.params.id, isDeleted: { $ne: true } });
+    if (!record) return res.status(404).json({ success: false, message: 'Loss record not found' });
+    if (record.source !== 'challan_check' || !record.userId) {
+      return res.status(400).json({ success: false, message: 'This record has no challan match to confirm' });
+    }
+    const correct = req.body?.correct === true || req.body?.correct === 'true';
+    if (correct) {
+      record.companyLiability = false;
+      record.set('challan.matchVerifiedAt', new Date());
+      record.set('challan.matchVerifiedBy', req.admin.name);
+      lossService.addHistory(record, 'Customer match confirmed', req.admin, 'Challan checked against the booking');
+    } else {
+      record.companyLiability = true;
+      record.set('challan.matchVerifiedAt', undefined);
+      record.set('challan.matchVerifiedBy', undefined);
+      lossService.addHistory(record, 'Customer match rejected', req.admin, 'Not this customer — moved to company liability');
+    }
+    await record.save();
+    return res.json({ success: true, data: record });
+  } catch (error) {
+    console.error('admin losses verifyMatch error:', error);
+    return res.status(500).json({ success: false, message: 'Failed to update the match' });
+  }
+};
+
 module.exports = {
+  verifyMatch,
   customerRisk,
   leakage,
   downtime,

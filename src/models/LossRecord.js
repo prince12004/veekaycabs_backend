@@ -102,6 +102,11 @@ const LossRecordSchema = new mongoose.Schema({
     offence: { type: String },
     location: { type: String },
     challanStatus: { type: String },
+    timeKnown: { type: Boolean }, // false = the challan data had only a date
+    // A challan is tied to a customer by date alone, so an admin confirms it
+    // before anyone is asked for money.
+    matchVerifiedAt: { type: Date },
+    matchVerifiedBy: { type: String },
   },
 
   // Razorpay dispute behind a chargeback record.
@@ -169,6 +174,11 @@ LossRecordSchema.index(
 
 const LossRecord = mongoose.model('LossRecord', LossRecordSchema);
 LossRecord.LOSS_TYPES = LOSS_TYPES;
+// Challan-check records pinned on a customer that nobody has confirmed yet.
+LossRecord.UNVERIFIED_MATCH = Object.freeze({
+  source: 'challan_check', companyLiability: { $ne: true }, userId: { $ne: null }, 'challan.matchVerifiedAt': null,
+});
+LossRecord.needsMatchCheck = (r) => r.source === 'challan_check' && !r.companyLiability && !!r.userId && !r.challan?.matchVerifiedAt;
 LossRecord.LOSS_STATUSES = LOSS_STATUSES;
 LossRecord.RECOVERY_SOURCES = RECOVERY_SOURCES;
 LossRecord.RECOVERY_MODES = RECOVERY_MODES;
