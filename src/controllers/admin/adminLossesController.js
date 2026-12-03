@@ -286,8 +286,13 @@ const exportCsv = async (req, res) => {
 
 // ─── GET /api/admin/losses/recovery-queue ────────────────────────────────────
 // Money a known customer still owes, oldest first.
+// Age buckets (days since the incident), as on the dashboard's ageing card.
+const QUEUE_AGES = { '0-30': [0, 30], '31-60': [31, 60], '60+': [61, null] };
+
 const recoveryQueue = async (req, res) => {
   try {
+    const page = Math.max(1, parseInt(req.query.page, 10) || 1);
+    const limit = Math.min(100, Math.max(1, parseInt(req.query.limit, 10) || 20));
     const filter = {
       isDeleted: { $ne: true },
       userId: { $ne: null },
@@ -296,14 +301,31 @@ const recoveryQueue = async (req, res) => {
       status: { $in: ['open', 'recovering'] },
     };
     if (req.query.type && LOSS_TYPES.includes(req.query.type)) filter.type = req.query.type;
-    const rows = await LossRecord.find(filter)
-      .select('lossId type status incidentDate description outstanding recoveredTotal estimatedCost actualCost customerCharged vehicleType carId tempoId userId bookingId tempoBookingId challan reminders')
-      .populate(POPULATE)
-      .sort({ incidentDate: 1 })
-      .limit(500)
-      .lean();
-    const total = rows.reduce((s, r) => s + (r.outstanding || 0), 0);
-    return res.json({ success: true, data: rows, count: rows.length, total });
+    if (QUEUE_AGES[req.query.age]) {
+      const [min, max] = QUEUE_AGES[req.query.age];
+      const day = 24 * 60 * 60 * 1000;
+      const now = Date.now();
+      filter.incidentDate = {};
+      if (min > 0) filter.incidentDate.$lte = new Date(now - min * day);
+      if (max !== null) filter.incidentDate.$gt = new Date(now - (max + 1) * day);
+    }
+    // Same search as the Loss Register: loss ID, challan, customer, vehicle, booking.
+    const { $or } = await buildFilter({ search: req.query.search });
+    if ($or) filter.$or = $or;
+
+    const [rows, count, sum] = await Promise.all([
+      LossRecord.find(filter)
+        .select('lossId type status incidentDate description outstanding recoveredTotal estimatedCost actualCost customerCharged vehicleType carId tempoId userId bookingId tempoBookingId challan reminders')
+        .populate(POPULATE)
+        .sort({ incidentDate: 1, _id: 1 })
+        .skip((page - 1) * limit)
+        .limit(limit)
+        .lean(),
+      LossRecord.countDocuments(filter),
+      LossRecord.aggregate([{ $match: filter }, { $group: { _id: null, total: { $sum: '$outstanding' } } }]),
+    ]);
+    // `count` and `total` cover everything that matches, not just this page.
+    return res.json({ success: true, data: rows, count, total: sum[0]?.total || 0, page, pages: Math.max(1, Math.ceil(count / limit)) });
   } catch (error) {
     console.error('admin losses recoveryQueue error:', error);
     return res.status(500).json({ success: false, message: 'Failed to load recovery queue' });
