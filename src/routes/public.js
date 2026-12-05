@@ -65,7 +65,7 @@ router.get('/gps/live', async (req, res) => {
 
     const cars = await Car.find(
       { gpsDeviceId: { $nin: [null, ''] }, isDeleted: { $ne: true } },
-      'name registrationNo gpsDeviceId'
+      'name gpsDeviceId'
     ).lean();
 
     if (cars.length === 0) {
@@ -76,7 +76,7 @@ router.get('/gps/live', async (req, res) => {
 
     const data = await Promise.all(cars.map(async (car) => {
       const device = liveMap.get(car.gpsDeviceId);
-      const base = { carId: car._id, name: car.name, regNo: car.registrationNo };
+      const base = { carId: car._id, name: car.name };
 
       if (!device) {
         return { ...base, status: 'offline', speed: 0, lat: null, lng: null, lastUpdate: null, address: null };
@@ -106,7 +106,10 @@ router.get('/gps/live', async (req, res) => {
 // Searches" link menu (imported from the old site's tbl_pages).
 router.get('/car-seo-pages', async (req, res) => {
   try {
-    const pages = await CarSeoPage.find({ isActive: true }, 'pageName pageSlug').sort({ pageName: 1 }).lean();
+    const pages = await CarSeoPage.find(
+      { isActive: true },
+      'pageName pageSlug robots'
+    ).sort({ pageName: 1 }).lean();
     return res.json({ success: true, data: pages });
   } catch (e) {
     return res.status(500).json({ success: false, message: 'Failed' });

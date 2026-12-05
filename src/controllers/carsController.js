@@ -136,7 +136,7 @@ const getPopularCars = async (req, res) => {
       ...cityFilter,
     })
       .populate('cityId', 'name slug')
-      .limit(wantedCount);
+      .limit(wantedCount * 3);
 
     // Sort by popularity order
     const sorted = orderedIds
@@ -153,7 +153,6 @@ const getPopularCars = async (req, res) => {
       ...cityFilter,
     })
       .populate('cityId', 'name slug')
-      .limit(wantedCount * 3)
       .sort({ createdAt: -1 });
     const pool = [...sorted, ...extras];
 
@@ -174,11 +173,9 @@ const getPopularCars = async (req, res) => {
     }).select('carId');
     const bookedCarIds = new Set(overlappingBookings.map((b) => b.carId.toString()));
 
-    // Keep popularity order, drop sold-out cars, and only fall back to
-    // showing an unavailable car if there simply aren't enough available ones.
+    // Keep popularity order and return only cars available for this window.
     const available = pool.filter((c) => !bookedCarIds.has(c._id.toString()));
-    const unavailable = pool.filter((c) => bookedCarIds.has(c._id.toString()));
-    const chosen = [...available, ...unavailable].slice(0, wantedCount);
+    const chosen = available.slice(0, wantedCount);
 
     const result = chosen.map((c) => ({
       ...c.toObject(),
