@@ -31,15 +31,23 @@ const getSchedule = async (req, res) => {
       .populate('carId', 'name registrationNo type')
       .populate('cityId', 'name');
 
-    const [departures, arrivals] = await Promise.all([
+    const [departures, arrivals, teamMembers] = await Promise.all([
       populate(Booking.find({ ...baseFilter, startTime: { $gte: dayStart, $lte: dayEnd } })).sort({ startTime: 1 }),
       populate(Booking.find({ ...baseFilter, endTime: { $gte: dayStart, $lte: dayEnd } })).sort({ endTime: 1 }),
+      TeamMember.find(),
     ]);
+
+    // One person is stored under many spellings; show the team member's name.
+    const members = buildMemberIndex(teamMembers);
+    const withBookedBy = (b) => {
+      const raw = cleanDisplayName(b.bookedBy);
+      return { ...b.toJSON(), bookedByName: raw ? (members.get(normalizeName(b.bookedBy))?.name || raw) : '' };
+    };
 
     return res.json({
       success: true,
       date: dateStr,
-      data: { departures, arrivals },
+      data: { departures: departures.map(withBookedBy), arrivals: arrivals.map(withBookedBy) },
     });
   } catch (error) {
     console.error('admin getSchedule error:', error);
