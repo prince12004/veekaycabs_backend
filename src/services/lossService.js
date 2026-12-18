@@ -543,20 +543,29 @@ const reminderReason = (record) => {
 
 const usableMobile = (m) => !!m && !String(m).startsWith('google_') && String(m).replace(/\D/g, '').length >= 10;
 
-// Sends one reminder for a record (populated or not). Returns { success, error }.
-const sendReminder = async (recordOrId, admin, auto = false) => {
-  const { sendTemplateMessage } = require('./whatsapp');
-  const record = await LossRecord.findById(idOf(recordOrId))
-    .populate('userId', 'name mobile')
-    .populate('bookingId', 'bookingId')
-    .populate('tempoBookingId', 'bookingId');
-  if (!record || record.isDeleted) return { success: false, error: 'Loss record not found' };
-  if (!remindersConfigured()) return { success: false, error: 'WhatsApp reminder template is not set up (AISENSY_LOSS_REMINDER_CAMPAIGN)' };
-  if (record.companyLiability || !record.userId) return { success: false, error: 'No customer to remind' };
-  if (LossRecord.needsMatchCheck(record)) return { success: false, error: 'Confirm that this challan belongs to this customer first (open the record)' };
-  if (record.outstanding <= 0) return { success: false, error: 'Nothing is outstanding' };
-  if (!usableMobile(record.userId.mobile)) return { success: false, error: 'Customer has no mobile number' };
+// ─── Booked By (the team member who made the booking) ────────────────────────
+// A second, internal recipient: the person who made the booking is told that
+// their customer still owes money, so they can follow up. Needs the member's
+// mobile in Team Management and its own AiSensy template/campaign:
+//   {{1}} team member  {{2}} customer name  {{3}} customer mobile
+//   {{4}} amount due   {{5}} what it is for  {{6}} booking ID
+const staffReminderCampaign = () => (process.env.AISENSY_LOSS_STAFF_REMINDER_CAMPAIGN || '').trim();
+const staffRemindersConfigured = () => !!staffReminderCampaign();
 
+// The team member behind a booking's free-text "Booked By" (names and aliases).
+const bookedByMember = async (name) => {
+  const clean = String(name || '').trim();
+  if (!clean) return null;
+  const TeamMember = require('../models/TeamMember');
+  const { buildMemberIndex, normalizeName } = require('../utils/bookedBy');
+  const members = await TeamMember.find({ isDeleted: { $ne: true } }).lean();
+  return buildMemberIndex(members).get(normalizeName(clean)) || null;
+};
+
+const customerReminder = async (record, admin, auto) => {
+  const { sendTemplateMessage } = require('./whatsapp');
+  if (!remindersConfigured()) return { to: 'customer', success: false, error: 'WhatsApp reminder template is not set up (AISENSY_LOSS_REMINDER_CAMPAIGN)' };
+  if (!usableMobile(record.userId.mobile)) return { to: 'customer', success: false, error: 'Customer has no mobile number' };
   const bookingRef = record.bookingId?.bookingId || record.tempoBookingId?.bookingId || '-';
   const result = await sendTemplateMessage(record.userId.mobile, reminderCampaign(), [
     record.userId.name || 'Customer',
@@ -565,13 +574,75 @@ const sendReminder = async (recordOrId, admin, auto = false) => {
     bookingRef,
   ]);
   const ok = !!result?.success;
-  record.reminders.push({ at: new Date(), auto, by: admin?._id, amount: record.outstanding, success: ok, error: ok ? undefined : String(result?.error || result?.reason || 'Send failed') });
+  const error = ok ? undefined : String(result?.error || result?.reason || 'Send failed');
+  record.reminders.push({ at: new Date(), auto, by: admin?._id, amount: record.outstanding, success: ok, error, to: 'customer', recipientName: record.userId.name });
   addHistory(record, ok ? 'WhatsApp reminder sent' : 'WhatsApp reminder failed', admin,
-    `${auto ? 'Scheduled' : 'Manual'} reminder for ${fmt(record.outstanding)}${ok ? '' : ` — ${result?.error || result?.reason || 'send failed'}`}`);
-  await record.save();
+    `${auto ? 'Scheduled' : 'Manual'} reminder for ${fmt(record.outstanding)}${ok ? '' : ` — ${error}`}`);
   // `retryable`: the send itself failed (e.g. the AiSensy template/campaign
   // is wrong), as opposed to a problem with the record.
-  return ok ? { success: true } : { success: false, retryable: true, error: String(result?.error || result?.reason || 'Send failed') };
+  return ok ? { to: 'customer', success: true } : { to: 'customer', success: false, retryable: true, error };
+};
+
+const bookedByReminder = async (record, admin, auto) => {
+  const { sendTemplateMessage } = require('./whatsapp');
+  const name = String(record.bookingId?.bookedBy || '').trim();
+  if (!name) return { to: 'booked_by', success: false, skipped: true, error: 'This booking has no "Booked By"' };
+  const member = await bookedByMember(name);
+  if (!member) return { to: 'booked_by', success: false, skipped: true, error: `"${name}" is not on the team list` };
+  if (!usableMobile(member.mobile)) return { to: 'booked_by', success: false, skipped: true, error: `${member.name} has no mobile number — add it in Team Management` };
+  if (!staffRemindersConfigured()) return { to: 'booked_by', success: false, skipped: true, error: 'The team reminder template is not set up (AISENSY_LOSS_STAFF_REMINDER_CAMPAIGN)' };
+  const bookingRef = record.bookingId?.bookingId || '-';
+  const result = await sendTemplateMessage(member.mobile, staffReminderCampaign(), [
+    member.name,
+    record.userId.name || 'Customer',
+    record.userId.mobile || '-',
+    Math.round(record.outstanding).toLocaleString('en-IN'),
+    reminderReason(record),
+    bookingRef,
+  ]);
+  const ok = !!result?.success;
+  const error = ok ? undefined : String(result?.error || result?.reason || 'Send failed');
+  record.reminders.push({ at: new Date(), auto, by: admin?._id, amount: record.outstanding, success: ok, error, to: 'booked_by', recipientName: member.name });
+  addHistory(record, ok ? 'Reminder sent to Booked By' : 'Reminder to Booked By failed', admin,
+    `${member.name}: ${auto ? 'scheduled' : 'manual'} follow-up for ${fmt(record.outstanding)} (${record.userId.name || 'customer'})${ok ? '' : ` — ${error}`}`);
+  return ok ? { to: 'booked_by', success: true } : { to: 'booked_by', success: false, error };
+};
+
+// Sends reminder(s) for a loss record. `recipients` is any of 'customer' and
+// 'booked_by' (default: customer only, as before). The customer is messaged
+// first; if that send fails, the Booked By copy is held back so a retry
+// doesn't tell them twice. Returns { success, error, retryable, results }:
+// success = at least one recipient was reached; `retryable` only describes
+// the customer send (the scheduled job gives its reminder slot back on it).
+const sendReminder = async (recordOrId, admin, auto = false, { recipients = ['customer'] } = {}) => {
+  const record = await LossRecord.findById(idOf(recordOrId))
+    .populate('userId', 'name mobile')
+    .populate('bookingId', 'bookingId bookedBy')
+    .populate('tempoBookingId', 'bookingId');
+  if (!record || record.isDeleted) return { success: false, error: 'Loss record not found' };
+  if (record.companyLiability || !record.userId) return { success: false, error: 'No customer to remind' };
+  if (LossRecord.needsMatchCheck(record)) return { success: false, error: 'Confirm that this challan belongs to this customer first (open the record)' };
+  if (record.outstanding <= 0) return { success: false, error: 'Nothing is outstanding' };
+
+  const wanted = new Set(recipients);
+  const results = [];
+  if (wanted.has('customer')) results.push(await customerReminder(record, admin, auto));
+  const customerFailed = results.some((r) => r.to === 'customer' && !r.success);
+  if (wanted.has('booked_by') && !(customerFailed && results[0]?.retryable)) {
+    results.push(await bookedByReminder(record, admin, auto));
+  }
+  if (!results.length) return { success: false, error: 'Choose who to remind' };
+  await record.save();
+
+  const reached = results.filter((r) => r.success);
+  const failed = results.filter((r) => !r.success);
+  return {
+    success: reached.length > 0,
+    // One recipient: the plain reason. Several: say which one each reason is about.
+    error: reached.length ? undefined : failed.map((r) => (results.length > 1 ? `${r.to === 'booked_by' ? 'Booked By' : 'Customer'}: ${r.error}` : r.error)).join(' · '),
+    retryable: results.find((r) => r.to === 'customer')?.retryable || false,
+    results,
+  };
 };
 
 // Daily job: the next scheduled reminder for every open, customer-owed record
@@ -608,6 +679,7 @@ const runScheduledReminders = async () => {
         { $set: { autoReminderCount: n + 1 } },
       );
       if (!claimed) continue;
+      // Scheduled reminders go to the customer only; the Booked By is messaged by an admin.
       const r = await sendReminder(c._id, null, true);
       if (r.success) {
         sent += 1;
@@ -669,6 +741,8 @@ const matchEvidence = async (record) => {
 };
 
 module.exports = {
+  staffRemindersConfigured,
+  bookedByMember,
   matchEvidence,
   findTempoBookingAt,
   sweepUnpaidDues,

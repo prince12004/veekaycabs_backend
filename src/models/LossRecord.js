@@ -31,6 +31,9 @@ const ReminderSchema = new mongoose.Schema({
   amount: { type: Number },
   success: { type: Boolean },
   error: { type: String },
+  // Who it went to: the customer, or the team member who made the booking.
+  to: { type: String, enum: ['customer', 'booked_by'], default: 'customer' },
+  recipientName: { type: String },
 }, { _id: false });
 
 const HistorySchema = new mongoose.Schema({

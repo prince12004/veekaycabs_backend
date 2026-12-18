@@ -2,6 +2,15 @@ const TeamMember = require('../../models/TeamMember');
 const Booking = require('../../models/Booking');
 const { normalizeName, buildMemberIndex } = require('../../utils/bookedBy');
 
+// Staff mobile: optional, stored as 10 digits. Returns { value } or { error }.
+const cleanMobile = (raw) => {
+  if (raw === undefined) return { skip: true };
+  const digits = String(raw ?? '').replace(/\D/g, '');
+  if (!digits) return { value: undefined };
+  const ten = digits.slice(-10);
+  return ten.length === 10 && /^[6-9]/.test(ten) ? { value: ten } : { error: 'Enter a valid 10-digit mobile number' };
+};
+
 const findNameConflict = (members, name, ignoreId) => {
   const hit = buildMemberIndex(members.filter((m) => String(m._id) !== String(ignoreId))).get(normalizeName(name));
   if (!hit) return null;
@@ -30,7 +39,12 @@ const getTeam = async (req, res) => {
     });
     const data = members
       .filter((m) => !m.isDeleted)
-      .map((m) => ({ _id: m._id, name: m.name, aliases: m.aliases, bookingCount: counts.get(String(m._id)) || 0 }));
+      // The list also feeds the Booked By dropdown that any admin can load, so
+      // staff mobile numbers go only to super admins (who manage the team).
+      .map((m) => ({
+        _id: m._id, name: m.name, aliases: m.aliases, bookingCount: counts.get(String(m._id)) || 0,
+        ...(req.admin?.role === 'super_admin' ? { mobile: m.mobile || '' } : {}),
+      }));
     return res.json({ success: true, data });
   } catch (error) {
     console.error('admin getTeam error:', error);
@@ -44,6 +58,8 @@ const createTeamMember = async (req, res) => {
   try {
     const name = String(req.body.name || '').trim();
     if (!normalizeName(name)) return res.status(400).json({ success: false, message: 'Name is required' });
+    const mobile = cleanMobile(req.body.mobile);
+    if (mobile.error) return res.status(400).json({ success: false, message: mobile.error });
 
     const members = await TeamMember.find();
     const existing = buildMemberIndex(members).get(normalizeName(name));
@@ -53,11 +69,12 @@ const createTeamMember = async (req, res) => {
     if (existing) {
       existing.isDeleted = false;
       if (existing.nameKey === normalizeName(name)) existing.name = name;
+      if (!mobile.skip) existing.mobile = mobile.value;
       await existing.save();
       return res.status(201).json({ success: true, data: existing });
     }
 
-    const member = await TeamMember.create({ name });
+    const member = await TeamMember.create({ name, ...(mobile.value ? { mobile: mobile.value } : {}) });
     return res.status(201).json({ success: true, data: member });
   } catch (error) {
     if (error.code === 11000) return res.status(409).json({ success: false, message: 'This name is already a team member' });
@@ -73,6 +90,10 @@ const updateTeamMember = async (req, res) => {
     const members = await TeamMember.find();
     const member = members.find((m) => String(m._id) === req.params.id && !m.isDeleted);
     if (!member) return res.status(404).json({ success: false, message: 'Team member not found' });
+
+    const mobile = cleanMobile(req.body.mobile);
+    if (mobile.error) return res.status(400).json({ success: false, message: mobile.error });
+    if (!mobile.skip) member.mobile = mobile.value;
 
     if (Array.isArray(req.body.aliases)) {
       const keep = new Set(req.body.aliases.map(normalizeName));
@@ -113,6 +134,7 @@ const mergeTeamMember = async (req, res) => {
     if (!source || !target) return res.status(404).json({ success: false, message: 'Team member not found' });
 
     target.aliases = [...new Set([...target.aliases, source.name, ...source.aliases])];
+    if (!target.mobile && source.mobile) target.mobile = source.mobile;
     await target.save();
     await source.deleteOne();
     return res.json({ success: true, data: target });

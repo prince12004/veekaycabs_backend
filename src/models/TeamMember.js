@@ -10,6 +10,9 @@ const TeamMemberSchema = new mongoose.Schema(
     name: { type: String, required: true, trim: true },
     nameKey: { type: String, required: true, unique: true },
     aliases: [{ type: String, trim: true }],
+    // 10-digit mobile, used to send this person payment-follow-up reminders
+    // for the bookings they made. Optional.
+    mobile: { type: String, trim: true },
     isDeleted: { type: Boolean, default: false }, // soft-delete — hidden from the team list and dropdowns, still credited in reports
   },
   { timestamps: true }

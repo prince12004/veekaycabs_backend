@@ -28,10 +28,27 @@ const POPULATE = [
   { path: 'carId', select: 'name registrationNo' },
   { path: 'tempoId', select: 'name registrationNo' },
   { path: 'userId', select: 'name mobile email isBlocked' },
-  { path: 'bookingId', select: 'bookingId startTime endTime status' },
+  { path: 'bookingId', select: 'bookingId startTime endTime status bookedBy' },
   { path: 'tempoBookingId', select: 'bookingId startTime endTime status' },
   { path: 'cityId', select: 'name' },
 ];
+
+// Who made each record's booking ("Booked By"), and whether they can be
+// messaged: their team record needs a mobile. Added to rows as `bookedBy`.
+const attachBookedBy = async (rows) => {
+  const names = [...new Set(rows.map((r) => String(r.bookingId?.bookedBy || '').trim()).filter(Boolean))];
+  if (!names.length) return rows;
+  const TeamMember = require('../../models/TeamMember');
+  const { buildMemberIndex, normalizeName } = require('../../utils/bookedBy');
+  const index = buildMemberIndex(await TeamMember.find({ isDeleted: { $ne: true } }).lean());
+  rows.forEach((r) => {
+    const name = String(r.bookingId?.bookedBy || '').trim();
+    if (!name) return;
+    const member = index.get(normalizeName(name));
+    r.bookedBy = { name: member?.name || name, onTeam: !!member, mobile: member?.mobile || '' };
+  });
+  return rows;
+};
 
 // Shared filter builder for list / export / summary.
 const buildFilter = async (q) => {
@@ -327,6 +344,7 @@ const recoveryQueue = async (req, res) => {
       LossRecord.countDocuments(filter),
       LossRecord.aggregate([{ $match: filter }, { $group: { _id: null, total: { $sum: '$outstanding' } } }]),
     ]);
+    await attachBookedBy(rows);
     // `count` and `total` cover everything that matches, not just this page.
     return res.json({ success: true, data: rows, count, total: sum[0]?.total || 0, unverified, page, pages: Math.max(1, Math.ceil(count / limit)) });
   } catch (error) {
@@ -347,6 +365,7 @@ const getOne = async (req, res) => {
       .lean();
     if (!record) return res.status(404).json({ success: false, message: 'Loss record not found' });
     if (record.source === 'challan_check' && record.userId) record.match = await lossService.matchEvidence(record);
+    await attachBookedBy([record]);
     return res.json({ success: true, data: record });
   } catch (error) {
     console.error('admin losses getOne error:', error);
@@ -905,16 +924,25 @@ const downtime = async (req, res) => {
 // ─── GET /api/admin/losses/reminders/config ──────────────────────────────────
 const reminderConfig = async (req, res) => res.json({
   success: true,
-  data: { configured: lossService.remindersConfigured(), scheduleDays: lossService.reminderScheduleDays() },
+  data: {
+    configured: lossService.remindersConfigured(),
+    staffConfigured: lossService.staffRemindersConfigured(),
+    scheduleDays: lossService.reminderScheduleDays(),
+  },
 });
 
 // ─── POST /api/admin/losses/:id/remind ───────────────────────────────────────
 const remind = async (req, res) => {
   try {
     if (!isId(req.params.id)) return res.status(404).json({ success: false, message: 'Loss record not found' });
-    const result = await lossService.sendReminder(req.params.id, req.admin, false);
+    // Who to remind: the customer (default), the team member who made the
+    // booking ("booked_by"), or both.
+    const asked = Array.isArray(req.body?.recipients) ? req.body.recipients : ['customer'];
+    const recipients = [...new Set(asked.filter((x) => x === 'customer' || x === 'booked_by'))];
+    if (!recipients.length) return res.status(400).json({ success: false, message: 'Choose who to remind' });
+    const result = await lossService.sendReminder(req.params.id, req.admin, false, { recipients });
     if (!result.success) return res.status(400).json({ success: false, message: result.error });
-    return res.json({ success: true });
+    return res.json({ success: true, results: result.results });
   } catch (error) {
     console.error('admin losses remind error:', error);
     return res.status(500).json({ success: false, message: 'Failed to send reminder' });
