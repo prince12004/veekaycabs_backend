@@ -58,6 +58,8 @@ const buildFilter = async (q) => {
     const statuses = String(q.status).split(',').filter((s) => LOSS_STATUSES.includes(s));
     if (statuses.length) filter.status = { $in: statuses };
   }
+  // Any money got back, fully or partly (the "Recovered" tile).
+  if (q.hasRecovery === 'true') filter.recoveredTotal = { $gt: 0 };
   if (q.source) filter.source = q.source;
   if (q.vehicleType === 'car' || q.vehicleType === 'tempo') {
     filter.vehicleType = q.vehicleType === 'car' ? { $ne: 'tempo' } : 'tempo'; // old records have no vehicleType
@@ -105,6 +107,9 @@ const list = async (req, res) => {
     const page = Math.max(1, parseInt(req.query.page, 10) || 1);
     const limit = Math.min(100, Math.max(1, parseInt(req.query.limit, 10) || 20));
     const filter = await buildFilter(req.query);
+    // The tiles pick which rows are listed, so their own figures ignore that
+    // choice; otherwise every number changes as soon as one is clicked.
+    const { status, recoveredTotal, ...tileFilter } = filter;
 
     const [total, rows, totalsAgg] = await Promise.all([
       LossRecord.countDocuments(filter),
@@ -116,7 +121,7 @@ const list = async (req, res) => {
         .limit(limit)
         .lean(),
       LossRecord.aggregate([
-        { $match: filter },
+        { $match: tileFilter },
         {
           $group: {
             _id: null,

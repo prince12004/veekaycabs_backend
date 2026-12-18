@@ -1,10 +1,11 @@
 const Booking = require('../../models/Booking');
 const Car = require('../../models/Car');
+const TeamMember = require('../../models/TeamMember');
 const User = require('../../models/User');
 const { v4: uuidv4 } = require('uuid');
 const { sendBookingConfirmedV2ToUser, notifyAdminNewBooking, sendBookingCancelledToUser, sendBookingInvoiceToUser, sendClosingBillToUser } = require('../../services/whatsapp');
 const { getFileUrl } = require('../../middleware/upload');
-const { buildBookedByCondition } = require('../../utils/bookedBy');
+const { buildBookedByCondition, buildMemberIndex, cleanDisplayName, normalizeName } = require('../../utils/bookedBy');
 const { startOfDay, endOfDay } = require('../../utils/dateRange');
 const lossService = require('../../services/lossService');
 
@@ -59,8 +60,8 @@ const getClosingBills = async (req, res) => {
   try {
     const { from, to, page = 1, limit = 20, search, settlementType } = req.query;
     const conditions = [{ isDeleted: { $ne: true } }, { 'closingBill.closedAt': { $exists: true } }];
-    if (from) conditions.push({ 'closingBill.closedAt': { $gte: new Date(`${from}T00:00:00`) } });
-    if (to) conditions.push({ 'closingBill.closedAt': { $lte: new Date(`${to}T23:59:59.999`) } });
+    if (from) conditions.push({ 'closingBill.closedAt': { $gte: new Date(`${from}T00:00:00+05:30`) } });
+    if (to) conditions.push({ 'closingBill.closedAt': { $lte: new Date(`${to}T23:59:59.999+05:30`) } });
     if (search) {
       const regex = new RegExp(search.trim().replace(/[.*+?^${}()|[\]\\]/g, '\\$&'), 'i');
       const [matchingCars, matchingUsers] = await Promise.all([
@@ -143,45 +144,55 @@ const countBookingsByStatus = async (filter) => {
   return { pending, confirmed, active, completed, cancelled, dropOffs };
 };
 
+// The filters shared by the bookings list and the CSV export, so an export
+// holds exactly the rows the admin was looking at.
+const buildBookingFilter = async ({ status, city, from, to, search, isOffline, bookedBy }) => {
+  const filter = { isDeleted: { $ne: true } };
+
+  if (status) filter.status = status;
+  if (city) filter.cityId = city;
+  if (isOffline === 'true') filter.isOffline = true;
+  if (isOffline === 'false') filter.isOffline = { $ne: true };
+  if (from || to) {
+    filter.createdAt = {};
+    if (from) filter.createdAt.$gte = startOfDay(from);
+    if (to) filter.createdAt.$lte = endOfDay(to);
+  }
+  if (bookedBy) filter.bookedBy = await buildBookedByCondition(bookedBy);
+  if (search) {
+    // bookingId lives on Booking itself, but car reg. no. / name and
+    // customer name / mobile live on referenced collections — resolve
+    // those to ids first so they can join the same $or.
+    const regex = new RegExp(search.trim().replace(/[.*+?^${}()|[\]\\]/g, '\\$&'), 'i');
+    const [matchingCars, matchingUsers] = await Promise.all([
+      Car.find({ $or: [{ registrationNo: regex }, { name: regex }] }, '_id'),
+      User.find({ $or: [{ name: regex }, { mobile: regex }] }, '_id'),
+    ]);
+    filter.$or = [
+      { bookingId: regex },
+      { carId: { $in: matchingCars.map((c) => c._id) } },
+      { userId: { $in: matchingUsers.map((u) => u._id) } },
+    ];
+  }
+  return filter;
+};
+
+// Drop-offs are pending bookings nothing has been paid on.
+const applyDropOffs = (filter) => {
+  filter.status = 'pending';
+  filter.amountPaid = 0;
+};
+
 // GET /api/admin/bookings
 const getAllBookings = async (req, res) => {
   try {
-    const { status, city, from, to, page = 1, limit = 20, search, isOffline, bookedBy, dropOffs, withCounts } = req.query;
-    const filter = { isDeleted: { $ne: true } };
-
-    if (status) filter.status = status;
-    if (city) filter.cityId = city;
-    if (isOffline === 'true') filter.isOffline = true;
-    if (isOffline === 'false') filter.isOffline = { $ne: true };
-    if (from || to) {
-      filter.createdAt = {};
-      if (from) filter.createdAt.$gte = startOfDay(from);
-      if (to) filter.createdAt.$lte = endOfDay(to);
-    }
-    if (bookedBy) filter.bookedBy = await buildBookedByCondition(bookedBy);
-    if (search) {
-      // bookingId lives on Booking itself, but car reg. no. / name and
-      // customer name / mobile live on referenced collections — resolve
-      // those to ids first so they can join the same $or.
-      const regex = new RegExp(search.trim().replace(/[.*+?^${}()|[\]\\]/g, '\\$&'), 'i');
-      const [matchingCars, matchingUsers] = await Promise.all([
-        Car.find({ $or: [{ registrationNo: regex }, { name: regex }] }, '_id'),
-        User.find({ $or: [{ name: regex }, { mobile: regex }] }, '_id'),
-      ]);
-      filter.$or = [
-        { bookingId: regex },
-        { carId: { $in: matchingCars.map((c) => c._id) } },
-        { userId: { $in: matchingUsers.map((u) => u._id) } },
-      ];
-    }
+    const { page = 1, limit = 20, dropOffs, withCounts } = req.query;
+    const filter = await buildBookingFilter(req.query);
 
     // The summary cards cover every booking matching the other filters, not
     // just this page, and ignore the status picked so they don't zero each other.
     const { status: _status, ...countFilter } = filter;
-    if (dropOffs === 'true') {
-      filter.status = 'pending';
-      filter.amountPaid = 0;
-    }
+    if (dropOffs === 'true') applyDropOffs(filter);
 
     const [total, bookings, counts] = await Promise.all([
       Booking.countDocuments(filter),
@@ -398,29 +409,33 @@ const createOfflineBooking = async (req, res) => {
   }
 };
 
-// GET /api/admin/bookings/export
+// GET /api/admin/bookings/export — takes the same filters as the list
+// (search, status or dropOffs, from/to, bookedBy, city, isOffline).
 const exportBookings = async (req, res) => {
   try {
-    const { from, to, status } = req.query;
-    const filter = { isDeleted: { $ne: true } };
-    if (status) filter.status = status;
-    if (from || to) {
-      filter.createdAt = {};
-      if (from) filter.createdAt.$gte = new Date(from);
-      if (to) filter.createdAt.$lte = new Date(to);
-    }
+    const filter = await buildBookingFilter(req.query);
+    if (req.query.dropOffs === 'true') applyDropOffs(filter);
 
-    const bookings = await Booking.find(filter)
-      .populate('userId', 'name mobile email')
-      .populate('carId', 'name registrationNo')
-      .populate('cityId', 'name')
-      .sort({ createdAt: -1 })
-      .limit(10000);
+    const [bookings, teamMembers] = await Promise.all([
+      Booking.find(filter)
+        .populate('userId', 'name mobile email')
+        .populate('carId', 'name registrationNo')
+        .populate('cityId', 'name')
+        .sort({ createdAt: -1 })
+        .limit(10000),
+      TeamMember.find(),
+    ]);
+    // One person is stored under many spellings; show the team member's name.
+    const members = buildMemberIndex(teamMembers);
+    const bookedByName = (value) => {
+      const raw = cleanDisplayName(value);
+      return raw ? (members.get(normalizeName(value))?.name || raw) : '';
+    };
 
     const headers = [
       'Booking ID', 'User Name', 'Mobile', 'Email',
       'Car', 'Reg No', 'City', 'Start Time', 'End Time',
-      'Status', 'Booking Fare', 'GST', 'Total Amount', 'Amount Paid', 'Payment Mode', 'Created At',
+      'Status', 'Booked By', 'Booking Fare', 'GST', 'Total Amount', 'Amount Paid', 'Payment Mode', 'Created At',
     ];
 
     const rows = bookings.map((b) => [
@@ -434,6 +449,7 @@ const exportBookings = async (req, res) => {
       b.startTime ? new Date(b.startTime).toLocaleString('en-IN', { timeZone: 'Asia/Kolkata' }) : '',
       b.endTime ? new Date(b.endTime).toLocaleString('en-IN', { timeZone: 'Asia/Kolkata' }) : '',
       b.status,
+      bookedByName(b.bookedBy),
       b.bookingFare,
       b.gst,
       b.totalAmount,
