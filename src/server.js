@@ -110,7 +110,8 @@ const startServer = async () => {
 
   // Cron: Daily 11:00 IST — Loss Management. WhatsApp payment reminders for
   // customer-owed losses (3, 7 and 15 days after a record opens; does nothing
-  // until AISENSY_LOSS_REMINDER_CAMPAIGN is set), and backfill the downtime
+  // unless LOSS_REMINDER_AUTO=true and AISENSY_LOSS_REMINDER_CAMPAIGN is set),
+  // and backfill the downtime
   // log for any car that's off the road without an entry.
   cron.schedule('0 11 * * *', async () => {
     try {

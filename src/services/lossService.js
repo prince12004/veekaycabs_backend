@@ -528,6 +528,9 @@ const reminderScheduleDays = () => {
 };
 const reminderCampaign = () => (process.env.AISENSY_LOSS_REMINDER_CAMPAIGN || '').trim();
 const remindersConfigured = () => !!reminderCampaign();
+// The campaigns only let admins send a reminder with one click. The daily
+// scheduled run is a separate switch (LOSS_REMINDER_AUTO=true) and stays off.
+const scheduledRemindersOn = () => String(process.env.LOSS_REMINDER_AUTO || '').trim().toLowerCase() === 'true';
 
 // Reads after "towards …" in the template, same wording as the WhatsApp
 // message the admin screens open.
@@ -648,6 +651,7 @@ const sendReminder = async (recordOrId, admin, auto = false, { recipients = ['cu
 // Daily job: the next scheduled reminder for every open, customer-owed record
 // that has reached its day. Returns how many were sent.
 const runScheduledReminders = async () => {
+  if (!scheduledRemindersOn()) return { sent: 0, skipped: 0 };
   if (!remindersConfigured()) return { sent: 0, skipped: 'not configured' };
   const now = Date.now();
   let sent = 0;
@@ -753,6 +757,7 @@ module.exports = {
   sendReminder,
   runScheduledReminders,
   remindersConfigured,
+  scheduledRemindersOn,
   reminderScheduleDays,
   addHistory,
   create,

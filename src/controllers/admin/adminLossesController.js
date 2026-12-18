@@ -932,6 +932,7 @@ const reminderConfig = async (req, res) => res.json({
   data: {
     configured: lossService.remindersConfigured(),
     staffConfigured: lossService.staffRemindersConfigured(),
+    autoEnabled: lossService.scheduledRemindersOn(),
     scheduleDays: lossService.reminderScheduleDays(),
   },
 });
