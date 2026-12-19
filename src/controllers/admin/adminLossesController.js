@@ -939,6 +939,35 @@ const downtime = async (req, res) => {
 };
 
 // ─── GET /api/admin/losses/reminders/config ──────────────────────────────────
+// GET /api/admin/losses/customers/:userId/reminder — what one combined
+// reminder to this customer would say.
+const customerReminderPreview = async (req, res) => {
+  try {
+    const data = isId(req.params.userId) ? await lossService.previewCustomerReminder(req.params.userId) : null;
+    if (!data) return res.status(404).json({ success: false, message: 'Nothing is outstanding for this customer' });
+    return res.json({ success: true, data });
+  } catch (error) {
+    console.error('admin losses customerReminderPreview error:', error);
+    return res.status(500).json({ success: false, message: 'Failed to prepare the reminder' });
+  }
+};
+
+// POST /api/admin/losses/customers/:userId/remind
+const remindCustomer = async (req, res) => {
+  try {
+    if (!isId(req.params.userId)) return res.status(404).json({ success: false, message: 'Customer not found' });
+    const asked = Array.isArray(req.body?.recipients) ? req.body.recipients : ['customer'];
+    const recipients = [...new Set(asked.filter((x) => x === 'customer' || x === 'booked_by'))];
+    if (!recipients.length) return res.status(400).json({ success: false, message: 'Choose who to remind' });
+    const result = await lossService.sendCustomerReminder(req.params.userId, req.admin, { recipients });
+    if (!result.success) return res.status(400).json({ success: false, message: result.error });
+    return res.json({ success: true, results: result.results });
+  } catch (error) {
+    console.error('admin losses remindCustomer error:', error);
+    return res.status(500).json({ success: false, message: 'Failed to send the reminder' });
+  }
+};
+
 const reminderConfig = async (req, res) => res.json({
   success: true,
   data: {
@@ -1003,6 +1032,8 @@ module.exports = {
   downtime,
   reminderConfig,
   remind,
+  customerReminderPreview,
+  remindCustomer,
   list,
   summary,
   exportCsv,

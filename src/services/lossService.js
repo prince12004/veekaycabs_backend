@@ -648,6 +648,140 @@ const sendReminder = async (recordOrId, admin, auto = false, { recipients = ['cu
   };
 };
 
+// ─── One reminder for everything a customer owes ─────────────────────────────
+// The Recovery Queue's row button: a single message with the total. It uses
+// the same templates, so what it is for and the booking IDs stay on one line.
+const plural = { 'vehicle damage': 'vehicle damage charges', 'accident damage': 'accident damage charges', 'a traffic challan': 'traffic challans', 'pending dues': 'pending dues' };
+
+const combinedReason = (records) => {
+  if (records.length === 1) return reminderReason(records[0]);
+  const counts = new Map();
+  records.forEach((r) => {
+    const word = typeWords[r.type] || 'pending charges';
+    counts.set(word, (counts.get(word) || 0) + 1);
+  });
+  const parts = [...counts].map(([word, n]) => (n > 1 ? `${n} ${plural[word] || word}` : word));
+  return `${records.length} pending items: ${parts.join(', ')}`;
+};
+
+const bookingRefs = (records) => {
+  const ids = [...new Set(records.map((r) => r.bookingId?.bookingId || r.tempoBookingId?.bookingId).filter(Boolean))];
+  if (!ids.length) return '-';
+  return ids.length > 3 ? `${ids.slice(0, 3).join(', ')} and ${ids.length - 3} more` : ids.join(', ');
+};
+
+const sum = (records) => records.reduce((t, r) => t + r.outstanding, 0);
+const inr = (n) => Math.round(n).toLocaleString('en-IN');
+
+// Everything the customer owes, split into what may be asked for and the
+// challans an admin hasn't confirmed yet, plus who booked each part.
+const customerDues = async (userId) => {
+  const records = await LossRecord.find({
+    isDeleted: { $ne: true }, userId, companyLiability: { $ne: true },
+    outstanding: { $gt: 0 }, status: { $in: ['open', 'recovering'] },
+  })
+    .populate('userId', 'name mobile')
+    .populate('bookingId', 'bookingId bookedBy')
+    .populate('tempoBookingId', 'bookingId')
+    .sort({ incidentDate: 1, _id: 1 });
+  const ready = records.filter((r) => !LossRecord.needsMatchCheck(r));
+  const held = records.filter((r) => LossRecord.needsMatchCheck(r));
+
+  const byMember = new Map();
+  for (const r of ready) {
+    const name = String(r.bookingId?.bookedBy || '').trim();
+    if (!name) continue;
+    const member = await bookedByMember(name);
+    const key = member ? String(member._id) : name.toLowerCase();
+    if (!byMember.has(key)) byMember.set(key, { name: member?.name || name, onTeam: !!member, mobile: member?.mobile || '', records: [] });
+    byMember.get(key).records.push(r);
+  }
+  return { records, ready, held, user: records[0]?.userId || null, members: [...byMember.values()] };
+};
+
+const combinedCustomerText = (user, ready) => [
+  `Hello${user?.name ? ` ${user.name.trim()}` : ''},`,
+  '',
+  `This is a reminder from Veekay Cabs. An amount of Rs. ${inr(sum(ready))} is pending towards ${combinedReason(ready)}. Booking reference: ${bookingRefs(ready)}.`,
+  '',
+  'Please clear it at the earliest. Reply to this message if you need the payment link or have any questions.',
+  '',
+  'Thank you,',
+  'Veekay Cabs',
+].join('\n');
+
+const combinedStaffText = (user, member) => [
+  `Hello ${member.name},`,
+  '',
+  `Payment follow-up needed: ${user?.name || 'Customer'} (${user?.mobile || '-'}) has Rs. ${inr(sum(member.records))} pending towards ${combinedReason(member.records)}. Booking reference: ${bookingRefs(member.records)}.`,
+  '',
+  'Please follow up with the customer and update the record once it is collected.',
+  '',
+  'Thank you,',
+  'Veekay Cabs',
+].join('\n');
+
+const previewCustomerReminder = async (userId) => {
+  const { records, ready, held, user, members } = await customerDues(userId);
+  if (!records.length) return null;
+  return {
+    name: user?.name || 'Customer',
+    mobile: usableMobile(user?.mobile) ? user.mobile : '',
+    total: sum(ready),
+    count: ready.length,
+    heldCount: held.length,
+    heldTotal: sum(held),
+    message: ready.length ? combinedCustomerText(user, ready) : '',
+    bookedBy: members.map((m) => ({
+      name: m.name, onTeam: m.onTeam, mobile: m.mobile, total: sum(m.records), count: m.records.length,
+      message: combinedStaffText(user, m),
+    })),
+  };
+};
+
+const sendCustomerReminder = async (userId, admin, { recipients = ['customer'] } = {}) => {
+  const { sendTemplateMessage } = require('./whatsapp');
+  const { ready, held, user, members } = await customerDues(userId);
+  if (!ready.length) {
+    return { success: false, error: held.length ? 'Confirm that these challans belong to this customer first' : 'Nothing is outstanding' };
+  }
+
+  const log = (records, to, recipientName, ok, error) => records.forEach((r) => {
+    r.reminders.push({ at: new Date(), auto: false, by: admin?._id, amount: r.outstanding, success: ok, error, to, recipientName });
+    addHistory(r, ok ? 'Combined WhatsApp reminder sent' : 'Combined WhatsApp reminder failed', admin,
+      `${to === 'customer' ? 'Customer' : recipientName}: part of one reminder for ${fmt(sum(records))} (${records.length} items)${ok ? '' : ` — ${error}`}`);
+  });
+  const deliver = async (to, records, name, mobile, campaign, params) => {
+    const result = await sendTemplateMessage(mobile, campaign, params);
+    const ok = !!result?.success;
+    const error = ok ? undefined : String(result?.error || result?.reason || 'Send failed');
+    log(records, to, name, ok, error);
+    return { to, name, success: ok, error };
+  };
+
+  const results = [];
+  if (recipients.includes('customer')) {
+    if (!remindersConfigured()) results.push({ to: 'customer', success: false, error: 'WhatsApp reminder template is not set up (AISENSY_LOSS_REMINDER_CAMPAIGN)' });
+    else if (!usableMobile(user.mobile)) results.push({ to: 'customer', success: false, error: 'Customer has no valid mobile number' });
+    else results.push(await deliver('customer', ready, user.name, user.mobile, reminderCampaign(),
+      [user.name || 'Customer', inr(sum(ready)), combinedReason(ready), bookingRefs(ready)]));
+  }
+  // As for a single record: if the customer send itself failed, hold the team
+  // copies back so a retry doesn't tell them twice.
+  const customerSendFailed = results.some((r) => r.to === 'customer' && !r.success && r.name !== undefined);
+  if (recipients.includes('booked_by') && !customerSendFailed && staffRemindersConfigured()) {
+    for (const m of members.filter((x) => usableMobile(x.mobile))) {
+      results.push(await deliver('booked_by', m.records, m.name, m.mobile, staffReminderCampaign(),
+        [m.name, user.name || 'Customer', user.mobile || '-', inr(sum(m.records)), combinedReason(m.records), bookingRefs(m.records)]));
+    }
+  }
+  if (!results.length) return { success: false, error: 'Nobody could be messaged' };
+  await Promise.all(ready.map((r) => (r.isModified() ? r.save() : null)));
+
+  const reached = results.filter((r) => r.success);
+  return { success: reached.length > 0, error: reached.length ? undefined : results.map((r) => r.error).join(' · '), results };
+};
+
 // Daily job: the next scheduled reminder for every open, customer-owed record
 // that has reached its day. Returns how many were sent.
 const runScheduledReminders = async () => {
@@ -755,6 +889,8 @@ module.exports = {
   linkRepairBill,
   syncClaimRecovery,
   sendReminder,
+  previewCustomerReminder,
+  sendCustomerReminder,
   runScheduledReminders,
   remindersConfigured,
   scheduledRemindersOn,

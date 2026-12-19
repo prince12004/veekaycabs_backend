@@ -20,6 +20,8 @@ const {
   downtime,
   reminderConfig,
   remind,
+  customerReminderPreview,
+  remindCustomer,
 } = require('../../controllers/admin/adminLossesController');
 const {
   listClaims, getClaimForLoss, createClaim, updateClaim, deleteClaim,
@@ -41,6 +43,8 @@ router.post('/sync-booking/:bookingId', canEdit, syncBooking);
 router.get('/leakage', canView, leakage);
 router.get('/downtime', canView, downtime);
 router.get('/reminders/config', canView, reminderConfig);
+router.get('/customers/:userId/reminder', canView, customerReminderPreview);
+router.post('/customers/:userId/remind', canEdit, remindCustomer);
 // Booking screens show this warning to anyone who can book — not only
 // Loss Management users — so it only needs a logged-in admin.
 router.get('/customer-risk', customerRisk);
