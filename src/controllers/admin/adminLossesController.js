@@ -520,6 +520,47 @@ const applyFields = async (record, body, isCreate) => {
 };
 
 // ─── POST /api/admin/losses ──────────────────────────────────────────────────
+// The record a new or edited entry would repeat, if any: one Unpaid Dues and
+// one Damage per booking. A challan with its own number is a different
+// challan, unless the closing bill has already charged challans (its total
+// may include this one).
+const duplicateOf = async (type, bookingId, tempoBookingId, challanNumber, exceptId) => {
+  const link = bookingId ? 'bookingId' : tempoBookingId ? 'tempoBookingId' : null;
+  if (!link || !['unpaid_dues', 'damage', 'challan'].includes(type)) return null;
+  const query = { [link]: bookingId || tempoBookingId, type, isDeleted: { $ne: true } };
+  if (exceptId) query._id = { $ne: exceptId };
+  if (type === 'challan' && challanNumber) query.source = 'closing_bill';
+  return LossRecord.findOne(query).sort({ createdAt: 1 });
+};
+
+// Adds what was typed into the existing record. Nothing is removed, and an
+// amount already on the record is never changed or added to.
+const mergeInto = async (target, entry, admin) => {
+  const text = String(entry.description || '').trim();
+  if (text && !String(target.description || '').includes(text)) {
+    target.description = [target.description, text].filter(Boolean).join(' · ');
+  }
+  if (entry.mediaUrls?.length) target.mediaUrls.push(...entry.mediaUrls);
+  const typed = entry.actualCost || entry.estimatedCost || entry.customerCharged || 0;
+  if (!target.cost() && !target.customerCharged) {
+    target.estimatedCost = entry.estimatedCost;
+    if (entry.actualCost) target.actualCost = entry.actualCost;
+    target.customerCharged = entry.customerCharged;
+  }
+  const number = entry.challan?.challanNumber;
+  if (number) {
+    if (!target.challan?.challanNumber) target.set('challan.challanNumber', number);
+    else target.coveredChallans.push({ number, amount: typed });
+  }
+  if (entry.maintenanceLogIds?.length) {
+    target.maintenanceLogIds.addToSet(...entry.maintenanceLogIds);
+    await MaintenanceLog.updateMany({ _id: { $in: entry.maintenanceLogIds } }, { $set: { lossRecordId: target._id } });
+  }
+  lossService.addHistory(target, 'Repeat entry merged', admin, `Entered again for ${fmt(typed)}${number ? ` (challan ${number})` : ''}; kept as one record`);
+  await target.save();
+  return target;
+};
+
 const createLoss = async (req, res) => {
   try {
     if (!req.body.type) return res.status(400).json({ success: false, message: 'Loss type is required' });
@@ -527,23 +568,20 @@ const createLoss = async (req, res) => {
     const err = await applyFields(draft, req.body, true);
     if (err) return res.status(400).json({ success: false, message: err });
 
+    // The id is kept: repair bills picked on the form already point to it.
     const fields = draft.toObject();
-    delete fields._id;
     delete fields.history;
     fields.mediaUrls = (req.files || []).map(getFileUrl).filter(Boolean);
 
-    // One record per loss on a booking: a second one would count it twice.
-    // A challan with its own number is a different challan, unless the closing
-    // bill has already charged challans (its total may include this one).
-    const link = fields.bookingId ? 'bookingId' : fields.tempoBookingId ? 'tempoBookingId' : null;
-    const single = { unpaid_dues: 'an Unpaid Dues', damage: 'a Damage', challan: 'a Challan' }[fields.type];
-    if (link && single) {
-      const query = { [link]: fields[link], type: fields.type, isDeleted: { $ne: true } };
-      if (fields.type === 'challan' && fields.challan?.challanNumber) query.source = 'closing_bill';
-      const same = await LossRecord.findOne(query).select('lossId');
-      if (same) {
-        return res.status(409).json({ success: false, message: `This booking already has ${single} record (${same.lossId}). Open and edit that one instead.` });
+    // One record per loss on a booking: a repeat entry is added into the
+    // record that's already there instead of counting the money twice.
+    const same = await duplicateOf(fields.type, fields.bookingId, fields.tempoBookingId, fields.challan?.challanNumber);
+    if (same) {
+      if (['recovered', 'written_off'].includes(same.status)) {
+        return res.status(409).json({ success: false, message: `This booking already has ${same.lossId}, which is closed. Open and edit that one instead.` });
       }
+      const merged = await mergeInto(same, fields, req.admin);
+      return res.json({ success: true, data: merged, merged: true, message: `This booking already had ${merged.lossId}, so your entry was added to it. Its amount stays ${fmt(merged.cost() || merged.customerCharged)} — edit it if this is extra money.` });
     }
 
     const record = await lossService.create(fields, req.admin, 'Created', `${req.body.type} loss logged by hand`);
@@ -560,6 +598,16 @@ const updateLoss = async (req, res) => {
     if (!isId(req.params.id)) return res.status(404).json({ success: false, message: 'Loss record not found' });
     const record = await LossRecord.findOne({ _id: req.params.id, isDeleted: { $ne: true } });
     if (!record) return res.status(404).json({ success: false, message: 'Loss record not found' });
+
+    // Changing the type or booking must not turn this into a second record.
+    const next = (key) => (req.body[key] !== undefined ? req.body[key] : record[key]);
+    const type = req.body.type || record.type;
+    const [bookingId, tempoBookingId] = [next('bookingId'), next('tempoBookingId')];
+    if (type !== record.type || String(bookingId || '') !== String(record.bookingId || '') || String(tempoBookingId || '') !== String(record.tempoBookingId || '')) {
+      const number = req.body.challanNumber !== undefined ? String(req.body.challanNumber).trim() : record.challan?.challanNumber;
+      const same = await duplicateOf(type, isId(String(bookingId || '')) ? bookingId : null, isId(String(tempoBookingId || '')) ? tempoBookingId : null, number, record._id);
+      if (same) return res.status(409).json({ success: false, message: `That booking already has ${same.lossId} of this type. Open and edit that one instead.` });
+    }
 
     const before = { cost: record.cost(), status: record.status, booking: String(record.bookingId || record.tempoBookingId || '') };
     const err = await applyFields(record, req.body, false);
