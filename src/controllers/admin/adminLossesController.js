@@ -338,20 +338,32 @@ const recoveryQueue = async (req, res) => {
     if (req.query.verify === 'pending') filter.$and = [LossRecord.UNVERIFIED_MATCH];
     else if (req.query.verify === 'ready') filter.$nor = [LossRecord.UNVERIFIED_MATCH];
 
-    const [rows, count, sum] = await Promise.all([
-      LossRecord.find(filter)
-        .select('lossId type source status companyLiability incidentDate description outstanding recoveredTotal estimatedCost actualCost customerCharged vehicleType carId tempoId userId bookingId tempoBookingId challan reminders')
-        .populate(POPULATE)
-        .sort({ incidentDate: 1, _id: 1 })
-        .skip((page - 1) * limit)
-        .limit(limit)
-        .lean(),
-      LossRecord.countDocuments(filter),
-      LossRecord.aggregate([{ $match: filter }, { $group: { _id: null, total: { $sum: '$outstanding' } } }]),
+    // One page of customers, the one with the oldest item first; each comes
+    // with all of their matching items.
+    const [grouped] = await LossRecord.aggregate([
+      { $match: filter },
+      { $group: { _id: '$userId', total: { $sum: '$outstanding' }, items: { $sum: 1 }, oldest: { $min: '$incidentDate' } } },
+      {
+        $facet: {
+          page: [{ $sort: { oldest: 1, _id: 1 } }, { $skip: (page - 1) * limit }, { $limit: limit }],
+          all: [{ $group: { _id: null, customers: { $sum: 1 }, items: { $sum: '$items' }, total: { $sum: '$total' } } }],
+        },
+      },
     ]);
-    await attachBookedBy(rows);
-    // `count` and `total` cover everything that matches, not just this page.
-    return res.json({ success: true, data: rows, count, total: sum[0]?.total || 0, unverified, page, pages: Math.max(1, Math.ceil(count / limit)) });
+    const all = grouped.all[0] || { customers: 0, items: 0, total: 0 };
+    const records = await LossRecord.find({ ...filter, userId: { $in: grouped.page.map((g) => g._id) } })
+      .select('lossId type source status companyLiability incidentDate description outstanding recoveredTotal estimatedCost actualCost customerCharged vehicleType carId tempoId userId bookingId tempoBookingId challan reminders')
+      .populate(POPULATE)
+      .sort({ incidentDate: 1, _id: 1 })
+      .lean();
+    await attachBookedBy(records);
+    const rows = grouped.page.map((g) => {
+      const items = records.filter((r) => String(r.userId?._id) === String(g._id));
+      return { _id: g._id, customer: items[0]?.userId || null, total: g.total, oldest: g.oldest, items };
+    });
+    // `count` (customers), `itemCount` and `total` cover everything that
+    // matches, not just this page.
+    return res.json({ success: true, data: rows, count: all.customers, itemCount: all.items, total: all.total, unverified, page, pages: Math.max(1, Math.ceil(all.customers / limit)) });
   } catch (error) {
     console.error('admin losses recoveryQueue error:', error);
     return res.status(500).json({ success: false, message: 'Failed to load recovery queue' });
