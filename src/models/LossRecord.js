@@ -99,6 +99,9 @@ const LossRecordSchema = new mongoose.Schema({
   outstanding: { type: Number, default: 0 },
   status: { type: String, enum: LOSS_STATUSES, default: 'open' },
 
+  // Challans already counted inside this closing-bill charge, so the nightly
+  // check doesn't open a second record for them.
+  coveredChallans: [{ _id: false, number: String, amount: Number }],
   challan: {
     challanNumber: { type: String, trim: true },
     challanDate: { type: Date },

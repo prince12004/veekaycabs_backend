@@ -105,8 +105,40 @@ const syncBill = async (booking, kind, admin) => {
     // rent, extra km, late fees and everything else on the bill.
     const duesNow = Math.max(0, unpaid - lossTotal);
 
-    for (const line of lines) {
+    for (const entry of lines) {
+      let line = entry;
       let record = existing.find((r) => r.sourceKey === line.key);
+      // Challans logged before the bill (by the check or by hand) are what the
+      // bill's challan amount pays for: charge them, and only open a
+      // closing-bill record for whatever is left over.
+      if (line.key === 'allStateChallan') {
+        const BILLED = `bill:${line.key}`;
+        const already = existing.filter((r) => r.type === 'challan' && !r.companyLiability
+          && (r.sourceKey === BILLED || (!record && !r.sourceKey && r.source !== 'closing_bill')));
+        let rest = line.amount;
+        for (const r of already) {
+          const take = Math.min(r.actualCost || r.estimatedCost || r.customerCharged || 0, rest);
+          if (take <= 0 && r.sourceKey !== BILLED) continue;
+          rest -= take;
+          const share = Math.min(take, covered);
+          covered -= share;
+          const before = { charged: r.customerCharged, recovered: r.recoveredTotal };
+          r.sourceKey = BILLED;
+          r.customerCharged = take;
+          if (!r.userId) r.userId = idOf(booking.userId);
+          r.recoveries = [...r.recoveries.filter((x) => !x.auto), ...(share > 0 ? [{
+            amount: share, source: 'customer', mode: 'booking', date: bill.closedAt || new Date(), auto: true,
+            note: 'Covered by the customer\'s booking payments (including any security deposit)',
+          }] : [])];
+          r.markModified('recoveries');
+          await r.validate();
+          if (before.charged !== r.customerCharged || before.recovered !== r.recoveredTotal) {
+            addHistory(r, 'Updated from closing bill', admin, `Charged on the closing bill: ${fmt(take)}`);
+          }
+          await r.save();
+        }
+        line = { ...line, amount: rest };
+      }
       // A damage record raised earlier by AI dent detection (or by hand for
       // this booking) is the same incident — attach the charge to it rather
       // than opening a second damage record.
@@ -182,6 +214,19 @@ const syncBill = async (booking, kind, admin) => {
     // ── Unpaid dues (everything unpaid that isn't a damage/challan line) ──
     const duesDays = unpaidDuesAfterDays();
     let dues = existing.find((r) => r.sourceKey === DUES_KEY);
+    // Someone may have logged this unpaid balance by hand already: take that
+    // record over instead of counting the same money twice. Only while money
+    // is owed, so a hand-made record is never removed by this.
+    if (!dues && duesNow > 0) {
+      dues = existing.find((r) => r.type === 'unpaid_dues' && !r.sourceKey);
+      if (dues) {
+        dues.sourceKey = DUES_KEY;
+        if (!dues.userId) dues.userId = idOf(booking.userId);
+        addHistory(dues, 'Linked to closing bill', admin,
+          `Logged by hand for ${fmt(dues.customerCharged || dues.estimatedCost || 0)}; now follows the booking's balance`);
+        await dues.save();
+      }
+    }
     const overdue = duesDays > 0 && Date.now() >= new Date(bill.closedAt).getTime() + duesDays * DAY_MS;
     if (!dues && overdue && duesNow > 0) {
       await create({
@@ -378,7 +423,7 @@ const processChallanCheck = async (vehicle, challanCheck, admin, kind = 'car') =
         counts.skipped += 1;
         continue;
       }
-      if (await LossRecord.exists({ 'challan.challanNumber': challanNumber })) {
+      if (await LossRecord.exists({ $or: [{ 'challan.challanNumber': challanNumber }, { 'coveredChallans.number': challanNumber }] })) {
         counts.skipped += 1;
         continue;
       }
@@ -397,26 +442,36 @@ const processChallanCheck = async (vehicle, challanCheck, admin, kind = 'car') =
       // If the closing bill already charged challans for this booking and
       // that record isn't tied to a specific challan yet, this challan is
       // most likely the one that was charged — attach it there.
+      // While the challans found still fit inside what the bill charged, they
+      // are counted in that record rather than each getting a new one.
+      const amount = Math.max(0, Number(c.amount) || 0);
       if (booking) {
-        const closingRecord = await LossRecord.findOne({
-          [linkField]: booking._id,
-          type: 'challan',
-          source: 'closing_bill',
-          isDeleted: { $ne: true },
-          'challan.challanNumber': { $exists: false },
-        });
+        const onBooking = { [linkField]: booking._id, type: 'challan', isDeleted: { $ne: true } };
+        const closingRecord = await LossRecord.findOne({ ...onBooking, sourceKey: 'allStateChallan' });
         if (closingRecord) {
-          closingRecord.challan = challan;
-          addHistory(closingRecord, 'Challan linked', admin, `Challan ${challanNumber} (${fmt(c.amount || 0)}) matched to this booking`);
-          await closingRecord.save();
+          const first = !closingRecord.challan?.challanNumber && !closingRecord.coveredChallans.length;
+          const used = closingRecord.coveredChallans.reduce((s, x) => s + (x.amount || 0), 0);
+          if (first || used + amount <= closingRecord.customerCharged) {
+            if (!closingRecord.challan?.challanNumber) closingRecord.challan = challan;
+            closingRecord.coveredChallans.push({ number: challanNumber, amount });
+            addHistory(closingRecord, 'Challan linked', admin, `Challan ${challanNumber} (${fmt(amount)}) matched to this booking`);
+            await closingRecord.save();
+            counts.linked += 1;
+            continue;
+          }
+        }
+        // Logged by hand without a number, for the same amount: same challan.
+        const byHand = await LossRecord.findOne({
+          ...onBooking, source: 'manual', estimatedCost: amount, 'challan.challanNumber': { $exists: false },
+        });
+        if (byHand) {
+          byHand.challan = challan;
+          addHistory(byHand, 'Challan linked', admin, `Challan ${challanNumber} (${fmt(amount)}) matched to this record`);
+          await byHand.save();
           counts.linked += 1;
           continue;
         }
       }
-
-      const chargedOnBill = booking
-        ? await LossRecord.exists({ [linkField]: booking._id, type: 'challan', source: 'closing_bill', isDeleted: { $ne: true } })
-        : null;
 
       try {
         await create({
@@ -432,9 +487,8 @@ const processChallanCheck = async (vehicle, challanCheck, admin, kind = 'car') =
             c.offense || 'Traffic challan',
             c.location ? `at ${c.location}` : '',
             booking ? '' : '— no booking was active on this date',
-            chargedOnBill ? '— note: this booking\'s closing bill already charged challans; check it isn\'t the same one' : '',
           ].filter(Boolean).join(' '),
-          estimatedCost: Math.max(0, Number(c.amount) || 0),
+          estimatedCost: amount,
           challan,
         }, admin, 'Created from challan check',
         booking ? `Matched to the booking active on ${when.toDateString()}` : 'No matching booking — company liability');

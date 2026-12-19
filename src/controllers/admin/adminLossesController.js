@@ -532,6 +532,20 @@ const createLoss = async (req, res) => {
     delete fields.history;
     fields.mediaUrls = (req.files || []).map(getFileUrl).filter(Boolean);
 
+    // One record per loss on a booking: a second one would count it twice.
+    // A challan with its own number is a different challan, unless the closing
+    // bill has already charged challans (its total may include this one).
+    const link = fields.bookingId ? 'bookingId' : fields.tempoBookingId ? 'tempoBookingId' : null;
+    const single = { unpaid_dues: 'an Unpaid Dues', damage: 'a Damage', challan: 'a Challan' }[fields.type];
+    if (link && single) {
+      const query = { [link]: fields[link], type: fields.type, isDeleted: { $ne: true } };
+      if (fields.type === 'challan' && fields.challan?.challanNumber) query.source = 'closing_bill';
+      const same = await LossRecord.findOne(query).select('lossId');
+      if (same) {
+        return res.status(409).json({ success: false, message: `This booking already has ${single} record (${same.lossId}). Open and edit that one instead.` });
+      }
+    }
+
     const record = await lossService.create(fields, req.admin, 'Created', `${req.body.type} loss logged by hand`);
     return res.status(201).json({ success: true, data: record });
   } catch (error) {
