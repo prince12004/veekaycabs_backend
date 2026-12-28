@@ -147,11 +147,13 @@ const getClosingBills = async (req, res) => {
 };
 
 const countBookingsByStatus = async (filter) => {
-  const [pending, confirmed, active, completed, cancelled, dropOffs] = await Promise.all([
+  const [pending, confirmed, active, completed, cancelled, dropOffs, closed, billPending] = await Promise.all([
     ...['pending', 'confirmed', 'active', 'completed', 'cancelled'].map((status) => Booking.countDocuments({ ...filter, status })),
     Booking.countDocuments({ ...filter, status: 'pending', amountPaid: 0 }),
+    Booking.countDocuments({ ...filter, status: 'completed', 'closingBill.closedAt': { $ne: null } }),
+    Booking.countDocuments({ ...filter, status: 'completed', 'closingBill.closedAt': null }),
   ]);
-  return { pending, confirmed, active, completed, cancelled, dropOffs };
+  return { pending, confirmed, active, completed, cancelled, dropOffs, closed, billPending };
 };
 
 // The filters shared by the bookings list and the CSV export, so an export
@@ -193,6 +195,14 @@ const applyDropOffs = (filter) => {
   filter.amountPaid = 0;
 };
 
+// "Closed" is not a status: it is a completed booking whose closing bill has
+// been generated. "Bill pending" is a completed booking that has no bill yet.
+const applyBillStatus = (filter, billStatus) => {
+  if (billStatus !== 'closed' && billStatus !== 'pending') return;
+  filter.status = 'completed';
+  filter['closingBill.closedAt'] = billStatus === 'closed' ? { $ne: null } : null;
+};
+
 // GET /api/admin/bookings
 const getAllBookings = async (req, res) => {
   try {
@@ -203,6 +213,7 @@ const getAllBookings = async (req, res) => {
     // just this page, and ignore the status picked so they don't zero each other.
     const { status: _status, ...countFilter } = filter;
     if (dropOffs === 'true') applyDropOffs(filter);
+    applyBillStatus(filter, req.query.billStatus);
 
     const [total, bookings, counts] = await Promise.all([
       Booking.countDocuments(filter),
@@ -438,6 +449,7 @@ const exportBookings = async (req, res) => {
   try {
     const filter = await buildBookingFilter(req.query);
     if (req.query.dropOffs === 'true') applyDropOffs(filter);
+    applyBillStatus(filter, req.query.billStatus);
 
     const [bookings, teamMembers] = await Promise.all([
       Booking.find(filter)
