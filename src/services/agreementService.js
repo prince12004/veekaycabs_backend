@@ -66,6 +66,11 @@ const agreementNo = (booking) => `AGR-${booking.bookingId}`;
 
 // Draws the agreement; with a signature it adds the signed block and an audit footer.
 const LOGO = (() => { try { return fs.readFileSync(path.join(__dirname, '..', 'assets', 'logo.png')); } catch { return null; } })();
+// Veekay Cabs' own signature/stamp. Drop a PNG at src/assets/company-sign.png, or point
+// COMPANY_SIGN_IMAGE at a file; without one the box shows an "issued electronically" stamp.
+const COMPANY_SIGN = (() => {
+  try { return fs.readFileSync(process.env.COMPANY_SIGN_IMAGE || path.join(__dirname, '..', 'assets', 'company-sign.png')); } catch { return null; }
+})();
 const C = { orange: '#E8540A', dark: '#0F172A', text: '#334155', grey: '#64748B', line: '#E2E8F0', soft: '#F8FAFC', softOrange: '#FFF4ED', green: '#047857', greenSoft: '#ECFDF5', greenLine: '#A7F3D0', amber: '#B45309', amberSoft: '#FFFBEB', amberLine: '#FDE68A' };
 
 const renderPdf = (agreement, signature) => new Promise((resolve, reject) => {
@@ -186,6 +191,12 @@ const renderPdf = (agreement, signature) => new Promise((resolve, reject) => {
   sigBox(M, 'FOR VEEKAY CABS'); sigBox(M + bw + gap, 'CUSTOMER');
   doc.font('Helvetica-Bold').fontSize(9).fillColor(C.dark).text(s.company.representative, M + 12, sy + 90, { width: bw - 24 });
   doc.font('Helvetica').fontSize(7.8).fillColor(C.grey).text('On behalf of Veekay Cabs', M + 12, sy + 103, { width: bw - 24 });
+  if (COMPANY_SIGN) doc.image(COMPANY_SIGN, M + 14, sy + 24, { fit: [bw - 28, 56], align: 'center', valign: 'center' });
+  else {
+    doc.roundedRect(M + 14, sy + 26, bw - 28, 50, 6).lineWidth(0.8).fillAndStroke(C.softOrange, '#FDBA8C');
+    doc.font('Helvetica-Bold').fontSize(8).fillColor(C.orange).text('ISSUED ELECTRONICALLY', M + 14, sy + 36, { width: bw - 28, align: 'center', characterSpacing: 0.6 });
+    doc.font('Helvetica-Bold').fontSize(14).fillColor(C.dark).text(s.company.name, M + 20, sy + 51, { width: bw - 40, align: 'center', lineBreak: false, ellipsis: true });
+  }
   const cx = M + bw + gap;
   if (signature && signature.image) doc.image(signature.image, cx + 14, sy + 24, { fit: [bw - 28, 56], align: 'center', valign: 'center' });
   else if (signature) {
