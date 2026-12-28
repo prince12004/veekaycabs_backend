@@ -109,6 +109,7 @@ app.use('/api/cities', citiesRoutes);
 app.use('/api/tempo', tempoRoutes);
 app.use('/api/favorites', favoritesRoutes);
 app.use('/api/public', publicRoutes);
+app.use('/api/agreements', require('./routes/agreements'));
 
 // Admin routes (separate tighter rate limit from public API)
 app.use('/api/admin', adminLimiter);
@@ -117,6 +118,7 @@ app.use('/api/admin/cars', adminCarsRoutes);
 app.use('/api/admin/bookings', adminBookingsRoutes);
 app.use('/api/admin/users', adminUsersRoutes);
 app.use('/api/admin/documents', adminDocumentsRoutes);
+app.use('/api/admin/agreements', require('./routes/admin/agreements'));
 app.use('/api/admin/reports', adminReportsRoutes);
 app.use('/api/admin/coupons', adminCouponsRoutes);
 app.use('/api/admin/blogs', adminBlogsRoutes);

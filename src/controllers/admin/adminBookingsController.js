@@ -1,6 +1,8 @@
 const Booking = require('../../models/Booking');
 const Car = require('../../models/Car');
 const TeamMember = require('../../models/TeamMember');
+const UserDocument = require('../../models/UserDocument');
+const { ensureAgreement, missingDocuments } = require('../../services/agreementService');
 const User = require('../../models/User');
 const { v4: uuidv4 } = require('uuid');
 const { sendBookingConfirmedV2ToUser, notifyAdminNewBooking, sendBookingCancelledToUser, sendBookingInvoiceToUser, sendClosingBillToUser } = require('../../services/whatsapp');
@@ -347,6 +349,17 @@ const createOfflineBooking = async (req, res) => {
     const tokenAmount = Math.min(1000, Math.round(totalAmount * 0.2));
     const balanceDue = totalAmount - amountPaid;
 
+    // A car is only handed over against a signed agreement, which needs the
+    // customer's identity documents — so they are collected here, with the booking.
+    {
+      const existingUser = userId ? { _id: userId } : (req.body.mobile ? await User.findOne({ mobile: req.body.mobile }).select('_id') : null);
+      const customerDocs = existingUser ? await UserDocument.findOne({ userId: existingUser._id }) : null;
+      const missingDocs = missingDocuments(customerDocs);
+      if (missingDocs.length) {
+        return res.status(400).json({ success: false, code: 'KYC_REQUIRED', message: `Add the customer's documents first: ${missingDocs.join(', ')}` });
+      }
+    }
+
     // Use or create user
     let resolvedUserId = userId;
     if (!resolvedUserId) {
@@ -398,6 +411,8 @@ const createOfflineBooking = async (req, res) => {
     });
 
     await User.findByIdAndUpdate(resolvedUserId, { $inc: { totalBookings: 1 } });
+    // Draft the rental agreement now so it is ready to sign at handover.
+    ensureAgreement(booking._id).catch((e) => console.error('ensureAgreement failed for', booking.bookingId, e.message));
 
     const populated = await Booking.findById(booking._id)
       .populate('userId', 'name mobile')

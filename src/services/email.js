@@ -18,7 +18,7 @@ const initSendGrid = () => {
 
 initSendGrid();
 
-const sendEmail = async ({ to, subject, html, text }) => {
+const sendEmail = async ({ to, subject, html, text, attachments }) => {
   try {
     if (!process.env.SENDGRID_API_KEY || process.env.SENDGRID_API_KEY === 'placeholder') {
       console.log(`[Email] To: ${to}, Subject: ${subject}`);
@@ -30,6 +30,15 @@ const sendEmail = async ({ to, subject, html, text }) => {
       subject,
       html,
       text: text || subject,
+      // [{ filename, content: Buffer, type }] — sent as base64 attachments.
+      ...(attachments?.length ? {
+        attachments: attachments.map((f) => ({
+          filename: f.filename,
+          content: Buffer.from(f.content).toString('base64'),
+          type: f.type || 'application/octet-stream',
+          disposition: 'attachment',
+        })),
+      } : {}),
     });
     return { success: true };
   } catch (error) {
