@@ -311,17 +311,21 @@ const exportCsv = async (req, res) => {
 // Age buckets (days since the incident), as on the dashboard's ageing card.
 const QUEUE_AGES = { '0-30': [0, 30], '31-60': [31, 60], '60+': [61, null] };
 
+// pending = still being chased, collected = fully paid back, lost = written off.
+const QUEUE_VIEWS = {
+  pending: { outstanding: { $gt: 0 }, status: { $in: ['open', 'recovering'] } },
+  collected: { status: 'recovered' },
+  lost: { status: { $in: ['written_off', 'partially_recovered'] }, 'writeOff.amount': { $gt: 0 } },
+};
+const QUEUE_AMOUNT = { pending: '$outstanding', collected: '$recoveredTotal', lost: '$writeOff.amount' };
+const QUEUE_BASE = { isDeleted: { $ne: true }, userId: { $ne: null }, companyLiability: { $ne: true } };
+
 const recoveryQueue = async (req, res) => {
   try {
     const page = Math.max(1, parseInt(req.query.page, 10) || 1);
     const limit = Math.min(100, Math.max(1, parseInt(req.query.limit, 10) || 20));
-    const filter = {
-      isDeleted: { $ne: true },
-      userId: { $ne: null },
-      companyLiability: { $ne: true },
-      outstanding: { $gt: 0 },
-      status: { $in: ['open', 'recovering'] },
-    };
+    const view = QUEUE_VIEWS[req.query.view] ? req.query.view : 'pending';
+    const filter = { ...QUEUE_BASE, ...QUEUE_VIEWS[view] };
     if (req.query.type && LOSS_TYPES.includes(req.query.type)) filter.type = req.query.type;
     if (QUEUE_AGES[req.query.age]) {
       const [min, max] = QUEUE_AGES[req.query.age];
@@ -334,39 +338,151 @@ const recoveryQueue = async (req, res) => {
     // Same search as the Loss Register: loss ID, challan, customer, vehicle, booking.
     const { $or } = await buildFilter({ search: req.query.search });
     if ($or) filter.$or = $or;
-    const unverified = await LossRecord.countDocuments({ ...filter, ...LossRecord.UNVERIFIED_MATCH, status: filter.status });
-    if (req.query.verify === 'pending') filter.$and = [LossRecord.UNVERIFIED_MATCH];
-    else if (req.query.verify === 'ready') filter.$nor = [LossRecord.UNVERIFIED_MATCH];
+    const unverified = view === 'pending'
+      ? await LossRecord.countDocuments({ ...filter, ...LossRecord.UNVERIFIED_MATCH, status: filter.status })
+      : 0;
+    if (view === 'pending') {
+      if (req.query.verify === 'pending') filter.$and = [LossRecord.UNVERIFIED_MATCH];
+      else if (req.query.verify === 'ready') filter.$nor = [LossRecord.UNVERIFIED_MATCH];
+    }
 
     // One page of customers, the one with the oldest item first; each comes
     // with all of their matching items.
     const [grouped] = await LossRecord.aggregate([
       { $match: filter },
-      { $group: { _id: '$userId', total: { $sum: '$outstanding' }, items: { $sum: 1 }, oldest: { $min: '$incidentDate' } } },
+      {
+        $group: {
+          _id: '$userId',
+          total: { $sum: QUEUE_AMOUNT[view] },
+          items: { $sum: 1 },
+          oldest: { $min: '$incidentDate' },
+          // When the money came in, or when it was written off.
+          last: view === 'collected' ? { $max: { $max: '$recoveries.date' } } : { $max: '$writeOff.at' },
+        },
+      },
       {
         $facet: {
-          page: [{ $sort: { oldest: 1, _id: 1 } }, { $skip: (page - 1) * limit }, { $limit: limit }],
+          page: [{ $sort: view === 'pending' ? { oldest: 1, _id: 1 } : { last: -1, _id: 1 } }, { $skip: (page - 1) * limit }, { $limit: limit }],
           all: [{ $group: { _id: null, customers: { $sum: 1 }, items: { $sum: '$items' }, total: { $sum: '$total' } } }],
         },
       },
     ]);
     const all = grouped.all[0] || { customers: 0, items: 0, total: 0 };
     const records = await LossRecord.find({ ...filter, userId: { $in: grouped.page.map((g) => g._id) } })
-      .select('lossId type source status companyLiability incidentDate description outstanding recoveredTotal estimatedCost actualCost customerCharged vehicleType carId tempoId userId bookingId tempoBookingId challan reminders')
+      .select('lossId type source status companyLiability incidentDate description outstanding recoveredTotal estimatedCost actualCost customerCharged vehicleType carId tempoId userId bookingId tempoBookingId challan reminders writeOff recoveries.date recoveries.amount')
       .populate(POPULATE)
+      .populate('writeOff.by', 'name')
       .sort({ incidentDate: 1, _id: 1 })
       .lean();
     await attachBookedBy(records);
     const rows = grouped.page.map((g) => {
       const items = records.filter((r) => String(r.userId?._id) === String(g._id));
-      return { _id: g._id, customer: items[0]?.userId || null, total: g.total, oldest: g.oldest, items };
+      return { _id: g._id, customer: items[0]?.userId || null, total: g.total, oldest: g.oldest, last: g.last || null, items };
     });
     // `count` (customers), `itemCount` and `total` cover everything that
     // matches, not just this page.
-    return res.json({ success: true, data: rows, count: all.customers, itemCount: all.items, total: all.total, unverified, page, pages: Math.max(1, Math.ceil(all.customers / limit)) });
+    return res.json({ success: true, view, data: rows, count: all.customers, itemCount: all.items, total: all.total, unverified, page, pages: Math.max(1, Math.ceil(all.customers / limit)) });
   } catch (error) {
     console.error('admin losses recoveryQueue error:', error);
     return res.status(500).json({ success: false, message: 'Failed to load recovery queue' });
+  }
+};
+
+// ─── GET /api/admin/losses/recovery-summary ──────────────────────────────────
+// The three tiles on top of the Recovery Queue. Always the whole picture —
+// not narrowed by the search or filters on the list below.
+const recoverySummary = async (req, res) => {
+  try {
+    const one = async (view) => {
+      const [r] = await LossRecord.aggregate([
+        { $match: { ...QUEUE_BASE, ...QUEUE_VIEWS[view] } },
+        { $group: { _id: '$userId', amount: { $sum: QUEUE_AMOUNT[view] }, items: { $sum: 1 } } },
+        { $group: { _id: null, customers: { $sum: 1 }, items: { $sum: '$items' }, amount: { $sum: '$amount' } } },
+      ]);
+      return { customers: r?.customers || 0, items: r?.items || 0, amount: r?.amount || 0 };
+    };
+    const [pending, collected, lost] = await Promise.all([one('pending'), one('collected'), one('lost')]);
+    return res.json({ success: true, data: { pending, collected, lost } });
+  } catch (error) {
+    console.error('admin losses recoverySummary error:', error);
+    return res.status(500).json({ success: false, message: 'Failed to load recovery summary' });
+  }
+};
+
+const customerIds = (body) => Array.from(new Set((Array.isArray(body.userIds) ? body.userIds : []).map(String))).filter(isId);
+
+// ─── POST /api/admin/losses/recovery/write-off ───────────────────────────────
+// Marks everything a customer still owes as lost. Same effect as the write-off
+// on a single loss, for many records at once. Challans nobody has matched to
+// the customer yet are left alone.
+const bulkWriteOff = async (req, res) => {
+  try {
+    const reason = String(req.body.reason || '').trim();
+    if (reason.length < 5) return res.status(400).json({ success: false, message: 'Give a reason for the write-off' });
+    const ids = customerIds(req.body);
+    if (!ids.length) return res.status(400).json({ success: false, message: 'Select at least one customer' });
+    if (ids.length > 100) return res.status(400).json({ success: false, message: 'Select at most 100 customers at a time' });
+
+    const filter = { ...QUEUE_BASE, ...QUEUE_VIEWS.pending, userId: { $in: ids } };
+    const skippedUnverified = await LossRecord.countDocuments({ $and: [filter, LossRecord.UNVERIFIED_MATCH] });
+    const records = await LossRecord.find({ ...filter, $nor: [LossRecord.UNVERIFIED_MATCH] });
+
+    let amount = 0;
+    let items = 0;
+    let failed = 0;
+    const customers = new Set();
+    for (const record of records) {
+      const owed = record.outstanding;
+      try {
+        record.writeOff = { amount: owed + (record.writeOff?.amount || 0), reason, by: req.admin._id, at: new Date() };
+        lossService.addHistory(record, 'Written off', req.admin, `${fmt(owed)} marked lost from the Recovery Queue — ${reason}`);
+        await record.save();
+        amount += owed;
+        items += 1;
+        customers.add(String(record.userId));
+      } catch (e) {
+        failed += 1;
+        console.error('bulk write-off failed for', record.lossId, e.message);
+      }
+    }
+    return res.json({ success: true, data: { customers: customers.size, items, amount, skippedUnverified, failed } });
+  } catch (error) {
+    console.error('admin losses bulkWriteOff error:', error);
+    return res.status(500).json({ success: false, message: 'Failed to write off' });
+  }
+};
+
+// ─── POST /api/admin/losses/recovery/restore ─────────────────────────────────
+// Undoes a write-off: the amount goes back into the Recovery Queue.
+const bulkRestore = async (req, res) => {
+  try {
+    const ids = customerIds(req.body);
+    if (!ids.length) return res.status(400).json({ success: false, message: 'Select at least one customer' });
+    if (ids.length > 100) return res.status(400).json({ success: false, message: 'Select at most 100 customers at a time' });
+
+    const records = await LossRecord.find({ ...QUEUE_BASE, ...QUEUE_VIEWS.lost, userId: { $in: ids } });
+    let amount = 0;
+    let items = 0;
+    let failed = 0;
+    const customers = new Set();
+    for (const record of records) {
+      const was = record.writeOff?.amount || 0;
+      try {
+        record.writeOff = { amount: 0 };
+        lossService.addHistory(record, 'Write-off reversed', req.admin, `${fmt(was)} back to outstanding`);
+        await record.save();
+        amount += was;
+        items += 1;
+        customers.add(String(record.userId));
+      } catch (e) {
+        failed += 1;
+        console.error('bulk restore failed for', record.lossId, e.message);
+      }
+    }
+    return res.json({ success: true, data: { customers: customers.size, items, amount, failed } });
+  } catch (error) {
+    console.error('admin losses bulkRestore error:', error);
+    return res.status(500).json({ success: false, message: 'Failed to restore' });
   }
 };
 
@@ -831,6 +947,8 @@ const customerRisk = async (req, res) => {
           openCount: {
             $sum: { $cond: [{ $and: [{ $gt: ['$outstanding', 0] }, { $ne: ['$companyLiability', true] }, { $not: [UNVERIFIED_EXPR] }] }, 1, 0] },
           },
+          // Written off as lost: no longer chased, but staff should still see it.
+          writtenOff: { $sum: { $cond: [{ $or: [{ $eq: ['$companyLiability', true] }, UNVERIFIED_EXPR] }, 0, { $ifNull: ['$writeOff.amount', 0] }] } },
           // Chargebacks are filed as company liability (nobody is chased),
           // but they're still a red flag on the customer.
           chargebackCount: { $sum: { $cond: [{ $eq: ['$type', 'chargeback'] }, 1, 0] } },
@@ -839,7 +957,7 @@ const customerRisk = async (req, res) => {
       },
     ]);
     const data = Object.fromEntries(agg.map((a) => [String(a._id), {
-      totalCount: a.totalCount, totalCost: a.totalCost, outstanding: a.outstanding, openCount: a.openCount,
+      totalCount: a.totalCount, totalCost: a.totalCost, outstanding: a.outstanding, openCount: a.openCount, writtenOff: a.writtenOff,
       chargebackCount: a.chargebackCount, chargebackCost: a.chargebackCost,
     }]));
     return res.json({ success: true, data, user });
@@ -1100,6 +1218,9 @@ module.exports = {
   summary,
   exportCsv,
   recoveryQueue,
+  recoverySummary,
+  bulkWriteOff,
+  bulkRestore,
   getOne,
   createLoss,
   updateLoss,

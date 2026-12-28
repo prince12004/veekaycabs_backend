@@ -5,6 +5,9 @@ const {
   summary,
   exportCsv,
   recoveryQueue,
+  recoverySummary,
+  bulkWriteOff,
+  bulkRestore,
   getOne,
   createLoss,
   updateLoss,
@@ -39,6 +42,10 @@ const canEdit = requirePermission('lossManagement', 'edit');
 router.get('/summary', canView, summary);
 router.get('/export', canView, exportCsv);
 router.get('/recovery-queue', canView, recoveryQueue);
+router.get('/recovery-summary', canView, recoverySummary);
+// Super admin only, like the write-off on a single loss. Before /:id routes.
+router.post('/recovery/write-off', superAdminOnly, bulkWriteOff);
+router.post('/recovery/restore', superAdminOnly, bulkRestore);
 router.post('/sync-booking/:bookingId', canEdit, syncBooking);
 router.get('/leakage', canView, leakage);
 router.get('/downtime', canView, downtime);

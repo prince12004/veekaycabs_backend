@@ -1,5 +1,11 @@
 const bcrypt = require('bcryptjs');
 const Admin = require('../../models/Admin');
+const { fullPermissions } = require('../../utils/adminPermissions');
+
+// The panel must always have someone who can manage admins and the rest of the
+// system, so the only super admin can't be demoted (deleting is already blocked:
+// only a super admin can delete, and never their own account).
+const otherSuperAdmins = (id) => Admin.countDocuments({ role: 'super_admin', isActive: { $ne: false }, _id: { $ne: id } });
 
 // GET /api/admin/admins
 const getAllAdmins = async (req, res) => {
@@ -36,7 +42,8 @@ const createAdmin = async (req, res) => {
       email: email.toLowerCase(),
       password: hashed,
       role: role || 'admin',
-      permissions: permissions || undefined,
+      // A super admin always gets every permission, whatever the form sent.
+      permissions: role === 'super_admin' ? fullPermissions() : permissions || undefined,
     });
 
     return res.status(201).json({
@@ -63,10 +70,16 @@ const updateAdmin = async (req, res) => {
     const admin = await Admin.findById(req.params.id).select('+password');
     if (!admin) return res.status(404).json({ success: false, message: 'Admin not found' });
 
+    if (role && role !== 'super_admin' && admin.role === 'super_admin' && !(await otherSuperAdmins(admin._id))) {
+      return res.status(400).json({ success: false, message: 'This is the only super admin. Make someone else a super admin first.' });
+    }
     if (name) admin.name = name;
     if (email) admin.email = email.toLowerCase();
     if (role) admin.role = role;
     if (permissions) admin.permissions = { ...admin.permissions, ...permissions };
+    // Whoever is (or becomes) a super admin holds every permission.
+    if (admin.role === 'super_admin') admin.permissions = fullPermissions();
+    admin.markModified('permissions');
     if (password) {
       if (password.length < 8) {
         return res.status(400).json({ success: false, message: 'Password must be at least 8 characters' });
