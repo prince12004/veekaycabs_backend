@@ -1,8 +1,5 @@
 const mongoose = require('mongoose');
 
-// An insurance claim raised against one loss record. When the claim is paid,
-// lossService.syncClaimRecovery() adds (or updates) a matching "insurance"
-// recovery on that loss, so the loss's totals always include the payout.
 const CLAIM_STATUSES = ['filed', 'survey', 'approved', 'rejected', 'paid'];
 
 const ClaimHistorySchema = new mongoose.Schema({

@@ -5,7 +5,7 @@ const OfferSchema = new mongoose.Schema({
   description: { type: String, trim: true },
   imageUrl:    { type: String, default: '' },
   couponCode:  { type: String, uppercase: true, trim: true },
-  discountPct: { type: Number, default: 0 },    // percentage off
+  discountPct: { type: Number, default: 0 },
   validUntil:  { type: Date },
   linkUrl:     { type: String, default: '' },
   displayPage: { type: String, enum: ['home', 'booking', 'tempo', 'all'], default: 'home' },

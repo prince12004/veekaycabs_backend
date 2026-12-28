@@ -4,12 +4,6 @@ const TempoBooking = require('../models/TempoBooking');
 const PaymentLink = require('../models/PaymentLink');
 const lossService = require('./lossService');
 
-// Razorpay disputes (customer chargebacks), received as webhooks:
-//   payment.dispute.created | under_review | action_required | won | lost | closed
-// Each dispute becomes ONE chargeback loss record (keyed by the dispute id).
-// It's filed as company liability — the customer isn't chased automatically —
-// and recovered in full if the dispute is won.
-
 const fmt = (n) => `Rs. ${Math.round(n || 0).toLocaleString('en-IN')}`;
 const when = (unix) => (unix ? new Date(unix * 1000) : undefined);
 const dateText = (d) => (d ? new Date(d).toLocaleDateString('en-IN', { day: '2-digit', month: 'short', year: 'numeric', timeZone: 'Asia/Kolkata' }) : '');

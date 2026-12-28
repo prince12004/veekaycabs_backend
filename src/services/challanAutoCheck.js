@@ -3,12 +3,6 @@ const TempoTraveller = require('../models/TempoTraveller');
 const { isQuickEkycConfigured, checkChallan } = require('./quickekyc');
 const lossService = require('./lossService');
 
-// Re-runs the QuickEKYC challan check for fleet cars whose last check is
-// older than CHALLAN_AUTO_CHECK_DAYS (default 7; 0 turns this off), so
-// e-challans that arrive weeks after a trip reach the Loss Register without
-// anyone clicking "Check Challan". Every check is a paid QuickEKYC call, so
-// the interval is the cost knob: ~(active cars × 30 / days) calls a month.
-
 const DAY = 24 * 60 * 60 * 1000;
 const MAX_PER_RUN = 200;
 const PAUSE_MS = 1500; // be gentle with the QuickEKYC API

@@ -4,11 +4,6 @@ const TempoTraveller = require('../models/TempoTraveller');
 const Booking = require('../models/Booking');
 const TempoBooking = require('../models/TempoBooking');
 
-// Downtime = days a vehicle is off the road: a car that's deactivated, or a
-// Tempo Traveller that's hidden from the site. Valued at what the vehicle
-// actually earns on an average day, NOT its list price: regularPrice is an
-// hourly rate and no car is rented 24h a day, so price × days would wildly
-// overstate the loss.
 
 const DAY = 24 * 60 * 60 * 1000;
 const EARNINGS_WINDOW_DAYS = 90;

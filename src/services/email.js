@@ -1,8 +1,5 @@
 const sgMail = require('@sendgrid/mail');
 
-// Locale alone ('en-IN') only picks the display format — without an explicit
-// timeZone it renders in the server process's own timezone (often UTC in
-// production), which silently shows customers the wrong pickup/return time.
 const fmtIST = (d) =>
   new Date(d).toLocaleString('en-IN', {
     day: '2-digit', month: 'short', year: 'numeric',
