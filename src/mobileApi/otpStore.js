@@ -10,33 +10,39 @@ const memGet = (key) => {
   return e.value;
 };
 
-const set = async (key, value, ttlSec) => {
-  const redis = getRedis();
-  if (redis) return redis.setEx(key, ttlSec, String(value));
-  return memSet(key, value, ttlSec);
+// Redis is used only while its connection is actually ready. The server keeps a Redis
+// client object even after the socket drops ("Socket closed unexpectedly"), and calling
+// it then throws, which would break login. So: use Redis when ready, and on any Redis
+// error fall back to the in-process Map for that call.
+const redisReady = () => {
+  const r = getRedis();
+  return r && (r.isReady === undefined || r.isReady) ? r : null;
 };
-const get = async (key) => {
-  const redis = getRedis();
-  if (redis) return redis.get(key);
-  return memGet(key);
-};
-const del = async (key) => {
-  const redis = getRedis();
-  if (redis) return redis.del(key);
-  return mem.delete(key);
-};
-const incr = async (key, ttlSec) => {
-  const redis = getRedis();
-  if (redis) {
-    const n = await redis.incr(key);
-    if (n === 1) await redis.expire(key, ttlSec);
-    return n;
+const viaRedis = async (fn, fallback) => {
+  const r = redisReady();
+  if (!r) return fallback();
+  try {
+    return await fn(r);
+  } catch (e) {
+    console.warn('[mobileApi] Redis unavailable, using memory store:', e.message);
+    return fallback();
   }
+};
+
+const set = (key, value, ttlSec) => viaRedis((r) => r.setEx(key, ttlSec, String(value)), () => memSet(key, value, ttlSec));
+const get = (key) => viaRedis((r) => r.get(key), () => memGet(key));
+const del = (key) => viaRedis((r) => r.del(key), () => mem.delete(key));
+const memIncr = (key, ttlSec) => {
   const n = Number(memGet(key) || 0) + 1;
   const existing = mem.get(key);
   mem.set(key, { value: String(n), expires: existing ? existing.expires : Date.now() + ttlSec * 1000 });
   return n;
 };
+const incr = (key, ttlSec) => viaRedis(async (r) => {
+  const n = await r.incr(key);
+  if (n === 1) await r.expire(key, ttlSec);
+  return n;
+}, () => memIncr(key, ttlSec));
 
 const OTP_TTL = 300;          // 5 minutes
 const RESEND_GAP = 30;        // seconds between OTP sends to one number
