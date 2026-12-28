@@ -86,6 +86,10 @@ app.post(
   require('./controllers/paymentsController').razorpayWebhook
 );
 
+// Mobile-app API (isolated module: own 45 MB body limit, own rate limiter) —
+// must be registered before the website's express.json() below.
+require('./mobileApi').mount(app);
+
 app.use(express.json({ limit: '10mb' }));
 app.use(express.urlencoded({ extended: true, limit: '10mb' }));
 

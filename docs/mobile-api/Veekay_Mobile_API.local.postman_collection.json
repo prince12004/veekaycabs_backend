@@ -1,0 +1,3332 @@
+{
+  "info": {
+    "name": "Veekay Cabs Mobile App API (local)",
+    "_postman_id": "b6f1d1a0-6c1e-4b7a-9d57-4d2f8a9c1e03",
+    "schema": "https://schema.getpostman.com/json/collection/v2.1.0/collection.json",
+    "description": "All 15 endpoints of the mobile app API (contract: Veekay_Cabs_API_Contract.pdf).\n\nRun order: 1 login -> set the {{otp}} variable from the SMS -> 2 verifyotp (saves {{token}}) -> the rest. Dates are generated automatically in the app format (yy-MM-dd H:m, IST).\n\nEvery request has tests that check HTTP 200, the status/message/data envelope and the exact JSON types. Each request also carries real saved example responses.\n\nVariables: base_url (change to http://localhost:5000/rest_api/api for local), mobile, otp, token, car_id, booking_id, coupon."
+  },
+  "auth": {
+    "type": "basic",
+    "basic": [
+      {
+        "key": "username",
+        "value": "veekaycabs",
+        "type": "string"
+      },
+      {
+        "key": "password",
+        "value": "veekaycabs@2468",
+        "type": "string"
+      }
+    ]
+  },
+  "event": [
+    {
+      "listen": "prerequest",
+      "script": {
+        "type": "text/javascript",
+        "exec": [
+          "// App date format: yy-MM-dd H:m (India time, no zero padding). Pickup = day after tomorrow 10:00, return = +2 days 18:30.",
+          "function ist(d) { const t = new Date(d.getTime() + 330 * 60000); const p = n => String(n).padStart(2, '0'); return p(t.getUTCFullYear() % 100) + '-' + p(t.getUTCMonth() + 1) + '-' + p(t.getUTCDate()) + ' ' + t.getUTCHours() + ':' + t.getUTCMinutes(); }",
+          "const s = new Date(Date.now() + 2 * 864e5); s.setUTCHours(4, 30, 0, 0);",
+          "const e = new Date(s.getTime() + 2 * 864e5 + 8.5 * 36e5);",
+          "pm.collectionVariables.set('start_datetime', ist(s));",
+          "pm.collectionVariables.set('end_datetime', ist(e));"
+        ]
+      }
+    }
+  ],
+  "variable": [
+    {
+      "key": "base_url",
+      "value": "http://localhost:5000/rest_api/api",
+      "type": "string"
+    },
+    {
+      "key": "mobile",
+      "value": "9876543210",
+      "type": "string"
+    },
+    {
+      "key": "otp",
+      "value": "",
+      "type": "string"
+    },
+    {
+      "key": "token",
+      "value": "",
+      "type": "string"
+    },
+    {
+      "key": "car_id",
+      "value": "",
+      "type": "string"
+    },
+    {
+      "key": "booking_id",
+      "value": "",
+      "type": "string"
+    },
+    {
+      "key": "coupon",
+      "value": "VEEKAY10",
+      "type": "string"
+    },
+    {
+      "key": "start_datetime",
+      "value": "",
+      "type": "string"
+    },
+    {
+      "key": "end_datetime",
+      "value": "",
+      "type": "string"
+    }
+  ],
+  "item": [
+    {
+      "name": "Login & Profile",
+      "item": [
+        {
+          "name": "1. login (Send OTP)",
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "const j = pm.response.json();",
+                  "pm.test(\"HTTP 200 (always)\", () => pm.response.to.have.status(200));",
+                  "pm.test(\"envelope: status is number 0/1, message is string, data present\", () => { pm.expect(j.status).to.be.a(\"number\"); pm.expect([0, 1]).to.include(j.status); pm.expect(j.message).to.be.a(\"string\"); pm.expect(j).to.have.property(\"data\"); });",
+                  "pm.test(\"data is a string of 2+ words\", () => { pm.expect(j.data).to.be.a(\"string\"); pm.expect(j.data.trim().split(/\\s+/).length).to.be.at.least(2); });",
+                  "pm.test(\"OTP is not leaked\", () => pm.expect(JSON.stringify(j)).to.not.match(/\\b\\d{6}\\b/));"
+                ]
+              }
+            }
+          ],
+          "request": {
+            "method": "POST",
+            "header": [
+              {
+                "key": "Content-Type",
+                "value": "application/json",
+                "type": "text"
+              },
+              {
+                "key": "accept",
+                "value": "application/json",
+                "type": "text"
+              },
+              {
+                "key": "platform",
+                "value": "ANDROID",
+                "type": "text"
+              },
+              {
+                "key": "timezone",
+                "value": "5",
+                "type": "text"
+              },
+              {
+                "key": "language",
+                "value": "en",
+                "type": "text"
+              },
+              {
+                "key": "api_key",
+                "value": "1234",
+                "type": "text"
+              }
+            ],
+            "url": {
+              "raw": "{{base_url}}/login",
+              "host": [
+                "{{base_url}}"
+              ],
+              "path": [
+                "login"
+              ]
+            },
+            "description": "Send OTP. Sends a 6-digit OTP by SMS to the customer's mobile number.\n\n- data is ALWAYS a string of at least two words, even when status is 0 (the app splits it on spaces).\n- The OTP is **never** returned in the response (the old API did, which let anyone log in as any number).\n- Limits per mobile: one OTP every 30 seconds, 6 OTPs per 30 minutes. OTP is valid for 5 minutes.",
+            "body": {
+              "mode": "raw",
+              "raw": "{\n  \"mobile\": {{mobile}},\n  \"type\": 1\n}",
+              "options": {
+                "raw": {
+                  "language": "json"
+                }
+              }
+            }
+          },
+          "response": [
+            {
+              "name": "OTP sent",
+              "originalRequest": {
+                "method": "POST",
+                "header": [
+                  {
+                    "key": "Content-Type",
+                    "value": "application/json",
+                    "type": "text"
+                  },
+                  {
+                    "key": "accept",
+                    "value": "application/json",
+                    "type": "text"
+                  },
+                  {
+                    "key": "platform",
+                    "value": "ANDROID",
+                    "type": "text"
+                  },
+                  {
+                    "key": "timezone",
+                    "value": "5",
+                    "type": "text"
+                  },
+                  {
+                    "key": "language",
+                    "value": "en",
+                    "type": "text"
+                  },
+                  {
+                    "key": "api_key",
+                    "value": "1234",
+                    "type": "text"
+                  }
+                ],
+                "url": {
+                  "raw": "{{base_url}}/login",
+                  "host": [
+                    "{{base_url}}"
+                  ],
+                  "path": [
+                    "login"
+                  ]
+                },
+                "body": {
+                  "mode": "raw",
+                  "raw": "{\n  \"mobile\": 9876543210,\n  \"type\": 1\n}",
+                  "options": {
+                    "raw": {
+                      "language": "json"
+                    }
+                  }
+                }
+              },
+              "status": "OK",
+              "code": 200,
+              "_postman_previewlanguage": "json",
+              "header": [
+                {
+                  "key": "Content-Type",
+                  "value": "application/json; charset=utf-8"
+                }
+              ],
+              "cookie": [],
+              "body": "{\n  \"status\": 1,\n  \"message\": \"OTP sent\",\n  \"data\": \"OTP sent successfully\"\n}"
+            },
+            {
+              "name": "Invalid mobile number",
+              "originalRequest": {
+                "method": "POST",
+                "header": [
+                  {
+                    "key": "Content-Type",
+                    "value": "application/json",
+                    "type": "text"
+                  },
+                  {
+                    "key": "accept",
+                    "value": "application/json",
+                    "type": "text"
+                  },
+                  {
+                    "key": "platform",
+                    "value": "ANDROID",
+                    "type": "text"
+                  },
+                  {
+                    "key": "timezone",
+                    "value": "5",
+                    "type": "text"
+                  },
+                  {
+                    "key": "language",
+                    "value": "en",
+                    "type": "text"
+                  },
+                  {
+                    "key": "api_key",
+                    "value": "1234",
+                    "type": "text"
+                  }
+                ],
+                "url": {
+                  "raw": "{{base_url}}/login",
+                  "host": [
+                    "{{base_url}}"
+                  ],
+                  "path": [
+                    "login"
+                  ]
+                },
+                "body": {
+                  "mode": "raw",
+                  "raw": "{\n  \"mobile\": 12345,\n  \"type\": 1\n}",
+                  "options": {
+                    "raw": {
+                      "language": "json"
+                    }
+                  }
+                }
+              },
+              "status": "OK",
+              "code": 200,
+              "_postman_previewlanguage": "json",
+              "header": [
+                {
+                  "key": "Content-Type",
+                  "value": "application/json; charset=utf-8"
+                }
+              ],
+              "cookie": [],
+              "body": "{\n  \"status\": 0,\n  \"message\": \"Invalid mobile number\",\n  \"data\": \"Please enter a valid mobile number\"\n}"
+            },
+            {
+              "name": "Requested again too soon",
+              "originalRequest": {
+                "method": "POST",
+                "header": [
+                  {
+                    "key": "Content-Type",
+                    "value": "application/json",
+                    "type": "text"
+                  },
+                  {
+                    "key": "accept",
+                    "value": "application/json",
+                    "type": "text"
+                  },
+                  {
+                    "key": "platform",
+                    "value": "ANDROID",
+                    "type": "text"
+                  },
+                  {
+                    "key": "timezone",
+                    "value": "5",
+                    "type": "text"
+                  },
+                  {
+                    "key": "language",
+                    "value": "en",
+                    "type": "text"
+                  },
+                  {
+                    "key": "api_key",
+                    "value": "1234",
+                    "type": "text"
+                  }
+                ],
+                "url": {
+                  "raw": "{{base_url}}/login",
+                  "host": [
+                    "{{base_url}}"
+                  ],
+                  "path": [
+                    "login"
+                  ]
+                },
+                "body": {
+                  "mode": "raw",
+                  "raw": "{\n  \"mobile\": 9876543210,\n  \"type\": 1\n}",
+                  "options": {
+                    "raw": {
+                      "language": "json"
+                    }
+                  }
+                }
+              },
+              "status": "OK",
+              "code": 200,
+              "_postman_previewlanguage": "json",
+              "header": [
+                {
+                  "key": "Content-Type",
+                  "value": "application/json; charset=utf-8"
+                }
+              ],
+              "cookie": [],
+              "body": "{\n  \"status\": 0,\n  \"message\": \"Please wait a few seconds before requesting another OTP\",\n  \"data\": \"Please wait a few seconds before requesting another OTP\"\n}"
+            }
+          ]
+        },
+        {
+          "name": "2. verifyotp (Verify OTP and log in)",
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "const j = pm.response.json();",
+                  "pm.test(\"HTTP 200 (always)\", () => pm.response.to.have.status(200));",
+                  "pm.test(\"envelope: status is number 0/1, message is string, data present\", () => { pm.expect(j.status).to.be.a(\"number\"); pm.expect([0, 1]).to.include(j.status); pm.expect(j.message).to.be.a(\"string\"); pm.expect(j).to.have.property(\"data\"); });",
+                  "if (j.status === 1) { pm.collectionVariables.set(\"token\", j.data.token); pm.test(\"token saved\", () => pm.expect(j.data.token).to.be.a(\"string\")); pm.test(\"User object keys\", () => pm.expect(j.data).to.include.keys(\"name\",\"contact\",\"email\",\"address\",\"full_path_image\",\"token\",\"documents-status\",\"doc1\",\"doc2\",\"license\",\"others\")); }"
+                ]
+              }
+            }
+          ],
+          "request": {
+            "method": "POST",
+            "header": [
+              {
+                "key": "Content-Type",
+                "value": "application/json",
+                "type": "text"
+              },
+              {
+                "key": "accept",
+                "value": "application/json",
+                "type": "text"
+              },
+              {
+                "key": "platform",
+                "value": "ANDROID",
+                "type": "text"
+              },
+              {
+                "key": "timezone",
+                "value": "5",
+                "type": "text"
+              },
+              {
+                "key": "language",
+                "value": "en",
+                "type": "text"
+              },
+              {
+                "key": "api_key",
+                "value": "1234",
+                "type": "text"
+              }
+            ],
+            "url": {
+              "raw": "{{base_url}}/verifyotp",
+              "host": [
+                "{{base_url}}"
+              ],
+              "path": [
+                "verifyotp"
+              ]
+            },
+            "description": "Verify OTP and log in. Checks the OTP. On success returns the User object including the `token` the app must send with every later request. A first-time mobile number gets an account automatically.\n\n- If data.name is null, the app opens **Create Profile**; otherwise Home. (New customers have no name until updateprofile.)\n- documents-status is \"Accept\" only when the documents are verified; otherwise \"Pending\" or \"Reject\".\n- The same mobile number is the same account as on the website.\n- Wrong OTP: status 0, \"Invalid OTP\", data: null. After 5 wrong attempts the OTP is locked and a new one must be requested.\n- The token is valid for 180 days. Tokens from the old PHP API are not accepted: the app gets \"Session expired. Please login again.\".",
+            "body": {
+              "mode": "raw",
+              "raw": "{\n  \"mobile\": {{mobile}},\n  \"otp\": {{otp}}\n}",
+              "options": {
+                "raw": {
+                  "language": "json"
+                }
+              }
+            }
+          },
+          "response": [
+            {
+              "name": "Wrong OTP",
+              "originalRequest": {
+                "method": "POST",
+                "header": [
+                  {
+                    "key": "Content-Type",
+                    "value": "application/json",
+                    "type": "text"
+                  },
+                  {
+                    "key": "accept",
+                    "value": "application/json",
+                    "type": "text"
+                  },
+                  {
+                    "key": "platform",
+                    "value": "ANDROID",
+                    "type": "text"
+                  },
+                  {
+                    "key": "timezone",
+                    "value": "5",
+                    "type": "text"
+                  },
+                  {
+                    "key": "language",
+                    "value": "en",
+                    "type": "text"
+                  },
+                  {
+                    "key": "api_key",
+                    "value": "1234",
+                    "type": "text"
+                  }
+                ],
+                "url": {
+                  "raw": "{{base_url}}/verifyotp",
+                  "host": [
+                    "{{base_url}}"
+                  ],
+                  "path": [
+                    "verifyotp"
+                  ]
+                },
+                "body": {
+                  "mode": "raw",
+                  "raw": "{\n  \"mobile\": 9876543210,\n  \"otp\": 111111\n}",
+                  "options": {
+                    "raw": {
+                      "language": "json"
+                    }
+                  }
+                }
+              },
+              "status": "OK",
+              "code": 200,
+              "_postman_previewlanguage": "json",
+              "header": [
+                {
+                  "key": "Content-Type",
+                  "value": "application/json; charset=utf-8"
+                }
+              ],
+              "cookie": [],
+              "body": "{\n  \"status\": 0,\n  \"message\": \"Invalid OTP\",\n  \"data\": null\n}"
+            },
+            {
+              "name": "Login (new customer: name is null -> app opens Create Profile)",
+              "originalRequest": {
+                "method": "POST",
+                "header": [
+                  {
+                    "key": "Content-Type",
+                    "value": "application/json",
+                    "type": "text"
+                  },
+                  {
+                    "key": "accept",
+                    "value": "application/json",
+                    "type": "text"
+                  },
+                  {
+                    "key": "platform",
+                    "value": "ANDROID",
+                    "type": "text"
+                  },
+                  {
+                    "key": "timezone",
+                    "value": "5",
+                    "type": "text"
+                  },
+                  {
+                    "key": "language",
+                    "value": "en",
+                    "type": "text"
+                  },
+                  {
+                    "key": "api_key",
+                    "value": "1234",
+                    "type": "text"
+                  }
+                ],
+                "url": {
+                  "raw": "{{base_url}}/verifyotp",
+                  "host": [
+                    "{{base_url}}"
+                  ],
+                  "path": [
+                    "verifyotp"
+                  ]
+                },
+                "body": {
+                  "mode": "raw",
+                  "raw": "{\n  \"mobile\": 9876543210,\n  \"otp\": 123456\n}",
+                  "options": {
+                    "raw": {
+                      "language": "json"
+                    }
+                  }
+                }
+              },
+              "status": "OK",
+              "code": 200,
+              "_postman_previewlanguage": "json",
+              "header": [
+                {
+                  "key": "Content-Type",
+                  "value": "application/json; charset=utf-8"
+                }
+              ],
+              "cookie": [],
+              "body": "{\n  \"status\": 1,\n  \"message\": \"Login successful\",\n  \"data\": {\n    \"name\": null,\n    \"contact\": \"9876543210\",\n    \"email\": null,\n    \"address\": null,\n    \"full_path_image\": null,\n    \"token\": \"eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9…\",\n    \"documents-status\": \"Pending\",\n    \"doc1\": \"\",\n    \"doc2\": \"\",\n    \"license\": \"\",\n    \"others\": \"\"\n  }\n}"
+            }
+          ]
+        },
+        {
+          "name": "3. updateprofile (Create / update profile)",
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "const j = pm.response.json();",
+                  "pm.test(\"HTTP 200 (always)\", () => pm.response.to.have.status(200));",
+                  "pm.test(\"envelope: status is number 0/1, message is string, data present\", () => { pm.expect(j.status).to.be.a(\"number\"); pm.expect([0, 1]).to.include(j.status); pm.expect(j.message).to.be.a(\"string\"); pm.expect(j).to.have.property(\"data\"); });",
+                  "if (j.status === 1) pm.test(\"User object\", () => pm.expect(j.data).to.include.keys(\"name\",\"token\",\"documents-status\"));"
+                ]
+              }
+            }
+          ],
+          "request": {
+            "method": "POST",
+            "header": [
+              {
+                "key": "Content-Type",
+                "value": "application/json",
+                "type": "text"
+              },
+              {
+                "key": "accept",
+                "value": "application/json",
+                "type": "text"
+              },
+              {
+                "key": "platform",
+                "value": "ANDROID",
+                "type": "text"
+              },
+              {
+                "key": "timezone",
+                "value": "5",
+                "type": "text"
+              },
+              {
+                "key": "language",
+                "value": "en",
+                "type": "text"
+              },
+              {
+                "key": "api_key",
+                "value": "1234",
+                "type": "text"
+              }
+            ],
+            "url": {
+              "raw": "{{base_url}}/updateprofile",
+              "host": [
+                "{{base_url}}"
+              ],
+              "path": [
+                "updateprofile"
+              ]
+            },
+            "description": "Create / update profile. Saves the customer's name, email, address and optional photo. Returns the updated User object.\n\n- Rejected with a readable message when: name too long, bad email, email already used, address over 100 characters, or the photo is not a JPG/PNG/WEBP.",
+            "body": {
+              "mode": "raw",
+              "raw": "{\n  \"name\": \"Rahul Sharma\",\n  \"contact\": \"{{mobile}}\",\n  \"email\": \"rahul@example.com\",\n  \"address\": \"Jaipur\",\n  \"full_path_image\": null,\n  \"token\": \"{{token}}\",\n  \"documents-status\": \"Pending\",\n  \"doc1\": \"\",\n  \"doc2\": \"\",\n  \"license\": \"\",\n  \"others\": \"\"\n}",
+              "options": {
+                "raw": {
+                  "language": "json"
+                }
+              }
+            }
+          },
+          "response": [
+            {
+              "name": "Invalid token",
+              "originalRequest": {
+                "method": "POST",
+                "header": [
+                  {
+                    "key": "Content-Type",
+                    "value": "application/json",
+                    "type": "text"
+                  },
+                  {
+                    "key": "accept",
+                    "value": "application/json",
+                    "type": "text"
+                  },
+                  {
+                    "key": "platform",
+                    "value": "ANDROID",
+                    "type": "text"
+                  },
+                  {
+                    "key": "timezone",
+                    "value": "5",
+                    "type": "text"
+                  },
+                  {
+                    "key": "language",
+                    "value": "en",
+                    "type": "text"
+                  },
+                  {
+                    "key": "api_key",
+                    "value": "1234",
+                    "type": "text"
+                  }
+                ],
+                "url": {
+                  "raw": "{{base_url}}/updateprofile",
+                  "host": [
+                    "{{base_url}}"
+                  ],
+                  "path": [
+                    "updateprofile"
+                  ]
+                },
+                "body": {
+                  "mode": "raw",
+                  "raw": "{\n  \"name\": \"Rahul Sharma\",\n  \"token\": \"old-token\"\n}",
+                  "options": {
+                    "raw": {
+                      "language": "json"
+                    }
+                  }
+                }
+              },
+              "status": "OK",
+              "code": 200,
+              "_postman_previewlanguage": "json",
+              "header": [
+                {
+                  "key": "Content-Type",
+                  "value": "application/json; charset=utf-8"
+                }
+              ],
+              "cookie": [],
+              "body": "{\n  \"status\": 0,\n  \"message\": \"Session expired. Please login again.\",\n  \"data\": null\n}"
+            },
+            {
+              "name": "Profile saved (new photo as base64)",
+              "originalRequest": {
+                "method": "POST",
+                "header": [
+                  {
+                    "key": "Content-Type",
+                    "value": "application/json",
+                    "type": "text"
+                  },
+                  {
+                    "key": "accept",
+                    "value": "application/json",
+                    "type": "text"
+                  },
+                  {
+                    "key": "platform",
+                    "value": "ANDROID",
+                    "type": "text"
+                  },
+                  {
+                    "key": "timezone",
+                    "value": "5",
+                    "type": "text"
+                  },
+                  {
+                    "key": "language",
+                    "value": "en",
+                    "type": "text"
+                  },
+                  {
+                    "key": "api_key",
+                    "value": "1234",
+                    "type": "text"
+                  }
+                ],
+                "url": {
+                  "raw": "{{base_url}}/updateprofile",
+                  "host": [
+                    "{{base_url}}"
+                  ],
+                  "path": [
+                    "updateprofile"
+                  ]
+                },
+                "body": {
+                  "mode": "raw",
+                  "raw": "{\n  \"name\": \"Rahul Sharma\",\n  \"contact\": \"9876543210\",\n  \"email\": \"rahul@example.com\",\n  \"address\": \"Jaipur\",\n  \"full_path_image\": \"data:image/png;base64,iVBORw0KGgo…\",\n  \"token\": \"<user token>\",\n  \"documents-status\": \"Pending\",\n  \"doc1\": \"\",\n  \"doc2\": \"\",\n  \"license\": \"\",\n  \"others\": \"\"\n}",
+                  "options": {
+                    "raw": {
+                      "language": "json"
+                    }
+                  }
+                }
+              },
+              "status": "OK",
+              "code": 200,
+              "_postman_previewlanguage": "json",
+              "header": [
+                {
+                  "key": "Content-Type",
+                  "value": "application/json; charset=utf-8"
+                }
+              ],
+              "cookie": [],
+              "body": "{\n  \"status\": 1,\n  \"message\": \"Profile updated\",\n  \"data\": {\n    \"name\": \"Rahul Sharma\",\n    \"contact\": \"9876543210\",\n    \"email\": \"rahul@example.com\",\n    \"address\": \"Jaipur\",\n    \"full_path_image\": \"https://res.cloudinary.com/veekay/image/upload/profile/file1.jpg\",\n    \"token\": \"eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9…\",\n    \"documents-status\": \"Pending\",\n    \"doc1\": \"\",\n    \"doc2\": \"\",\n    \"license\": \"\",\n    \"others\": \"\"\n  }\n}"
+            },
+            {
+              "name": "Invalid email",
+              "originalRequest": {
+                "method": "POST",
+                "header": [
+                  {
+                    "key": "Content-Type",
+                    "value": "application/json",
+                    "type": "text"
+                  },
+                  {
+                    "key": "accept",
+                    "value": "application/json",
+                    "type": "text"
+                  },
+                  {
+                    "key": "platform",
+                    "value": "ANDROID",
+                    "type": "text"
+                  },
+                  {
+                    "key": "timezone",
+                    "value": "5",
+                    "type": "text"
+                  },
+                  {
+                    "key": "language",
+                    "value": "en",
+                    "type": "text"
+                  },
+                  {
+                    "key": "api_key",
+                    "value": "1234",
+                    "type": "text"
+                  }
+                ],
+                "url": {
+                  "raw": "{{base_url}}/updateprofile",
+                  "host": [
+                    "{{base_url}}"
+                  ],
+                  "path": [
+                    "updateprofile"
+                  ]
+                },
+                "body": {
+                  "mode": "raw",
+                  "raw": "{\n  \"name\": \"Rahul Sharma\",\n  \"email\": \"rahul@\",\n  \"token\": \"<user token>\"\n}",
+                  "options": {
+                    "raw": {
+                      "language": "json"
+                    }
+                  }
+                }
+              },
+              "status": "OK",
+              "code": 200,
+              "_postman_previewlanguage": "json",
+              "header": [
+                {
+                  "key": "Content-Type",
+                  "value": "application/json; charset=utf-8"
+                }
+              ],
+              "cookie": [],
+              "body": "{\n  \"status\": 0,\n  \"message\": \"Please enter a valid email address\",\n  \"data\": null\n}"
+            }
+          ]
+        },
+        {
+          "name": "4. uploaddoc (Upload Aadhaar and driving licence)",
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "const j = pm.response.json();",
+                  "pm.test(\"HTTP 200 (always)\", () => pm.response.to.have.status(200));",
+                  "pm.test(\"envelope: status is number 0/1, message is string, data present\", () => { pm.expect(j.status).to.be.a(\"number\"); pm.expect([0, 1]).to.include(j.status); pm.expect(j.message).to.be.a(\"string\"); pm.expect(j).to.have.property(\"data\"); });",
+                  "if (j.status === 1) pm.test(\"returns 4 keys\", () => pm.expect(j.data).to.have.all.keys(\"aadhar_front\",\"aadhar_back\",\"driving_lic\",\"others\"));"
+                ]
+              }
+            }
+          ],
+          "request": {
+            "method": "POST",
+            "header": [
+              {
+                "key": "Content-Type",
+                "value": "application/json",
+                "type": "text"
+              },
+              {
+                "key": "accept",
+                "value": "application/json",
+                "type": "text"
+              },
+              {
+                "key": "platform",
+                "value": "ANDROID",
+                "type": "text"
+              },
+              {
+                "key": "timezone",
+                "value": "5",
+                "type": "text"
+              },
+              {
+                "key": "language",
+                "value": "en",
+                "type": "text"
+              },
+              {
+                "key": "api_key",
+                "value": "1234",
+                "type": "text"
+              }
+            ],
+            "url": {
+              "raw": "{{base_url}}/uploaddoc",
+              "host": [
+                "{{base_url}}"
+              ],
+              "path": [
+                "uploaddoc"
+              ]
+            },
+            "description": "Upload Aadhaar and driving licence. Uploads the customer's documents as base64 inside JSON. Each file key is optional; only the ones the customer picked are sent.\n\n- The prefix is always data:image/png;base64, even for JPG or PDF. The **real type is detected from the file bytes**. Allowed: JPG, PNG, WEBP, PDF, DOCX. Max **10 MB per file**.\n- All-or-nothing: if one file fails, none is saved.\n- Uploading a document sets it back to *Pending*, so the team verifies it again (documents-status becomes Pending).\n- The request body can be up to ~40 MB.",
+            "body": {
+              "mode": "raw",
+              "raw": "{\n  \"aadhar_front\": \"data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNkYPhfDwAChwGA60e6kgAAAABJRU5ErkJggg==\",\n  \"aadhar_back\": \"data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNkYPhfDwAChwGA60e6kgAAAABJRU5ErkJggg==\",\n  \"driving_lic\": \"data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNkYPhfDwAChwGA60e6kgAAAABJRU5ErkJggg==\",\n  \"others\": \"\",\n  \"token\": \"{{token}}\"\n}",
+              "options": {
+                "raw": {
+                  "language": "json"
+                }
+              }
+            }
+          },
+          "response": [
+            {
+              "name": "Documents uploaded (type detected from file bytes, not the prefix)",
+              "originalRequest": {
+                "method": "POST",
+                "header": [
+                  {
+                    "key": "Content-Type",
+                    "value": "application/json",
+                    "type": "text"
+                  },
+                  {
+                    "key": "accept",
+                    "value": "application/json",
+                    "type": "text"
+                  },
+                  {
+                    "key": "platform",
+                    "value": "ANDROID",
+                    "type": "text"
+                  },
+                  {
+                    "key": "timezone",
+                    "value": "5",
+                    "type": "text"
+                  },
+                  {
+                    "key": "language",
+                    "value": "en",
+                    "type": "text"
+                  },
+                  {
+                    "key": "api_key",
+                    "value": "1234",
+                    "type": "text"
+                  }
+                ],
+                "url": {
+                  "raw": "{{base_url}}/uploaddoc",
+                  "host": [
+                    "{{base_url}}"
+                  ],
+                  "path": [
+                    "uploaddoc"
+                  ]
+                },
+                "body": {
+                  "mode": "raw",
+                  "raw": "{\n  \"aadhar_front\": \"data:image/png;base64,/9j/4AAQ…\",\n  \"aadhar_back\": \"data:image/png;base64,iVBORw0KGgo…\",\n  \"driving_lic\": \"data:image/png;base64,JVBERi0xLjQK…\",\n  \"others\": \"\",\n  \"token\": \"<user token>\"\n}",
+                  "options": {
+                    "raw": {
+                      "language": "json"
+                    }
+                  }
+                }
+              },
+              "status": "OK",
+              "code": 200,
+              "_postman_previewlanguage": "json",
+              "header": [
+                {
+                  "key": "Content-Type",
+                  "value": "application/json; charset=utf-8"
+                }
+              ],
+              "cookie": [],
+              "body": "{\n  \"status\": 1,\n  \"message\": \"Documents uploaded\",\n  \"data\": {\n    \"aadhar_front\": \"https://res.cloudinary.com/veekay/image/upload/docs/6b320eeca9ee2b30a7090769/file2.jpg\",\n    \"aadhar_back\": \"https://res.cloudinary.com/veekay/image/upload/docs/6b320eeca9ee2b30a7090769/file3.jpg\",\n    \"driving_lic\": \"https://res.cloudinary.com/veekay/image/upload/docs/6b320eeca9ee2b30a7090769/file4.jpg\",\n    \"others\": \"\"\n  }\n}"
+            },
+            {
+              "name": "No file selected",
+              "originalRequest": {
+                "method": "POST",
+                "header": [
+                  {
+                    "key": "Content-Type",
+                    "value": "application/json",
+                    "type": "text"
+                  },
+                  {
+                    "key": "accept",
+                    "value": "application/json",
+                    "type": "text"
+                  },
+                  {
+                    "key": "platform",
+                    "value": "ANDROID",
+                    "type": "text"
+                  },
+                  {
+                    "key": "timezone",
+                    "value": "5",
+                    "type": "text"
+                  },
+                  {
+                    "key": "language",
+                    "value": "en",
+                    "type": "text"
+                  },
+                  {
+                    "key": "api_key",
+                    "value": "1234",
+                    "type": "text"
+                  }
+                ],
+                "url": {
+                  "raw": "{{base_url}}/uploaddoc",
+                  "host": [
+                    "{{base_url}}"
+                  ],
+                  "path": [
+                    "uploaddoc"
+                  ]
+                },
+                "body": {
+                  "mode": "raw",
+                  "raw": "{\n  \"others\": \"\",\n  \"token\": \"<user token>\"\n}",
+                  "options": {
+                    "raw": {
+                      "language": "json"
+                    }
+                  }
+                }
+              },
+              "status": "OK",
+              "code": 200,
+              "_postman_previewlanguage": "json",
+              "header": [
+                {
+                  "key": "Content-Type",
+                  "value": "application/json; charset=utf-8"
+                }
+              ],
+              "cookie": [],
+              "body": "{\n  \"status\": 0,\n  \"message\": \"Please select a document to upload\",\n  \"data\": null\n}"
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "name": "Browse",
+      "item": [
+        {
+          "name": "5. dashboard (Home screen data)",
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "const j = pm.response.json();",
+                  "pm.test(\"HTTP 200 (always)\", () => pm.response.to.have.status(200));",
+                  "pm.test(\"envelope: status is number 0/1, message is string, data present\", () => { pm.expect(j.status).to.be.a(\"number\"); pm.expect([0, 1]).to.include(j.status); pm.expect(j.message).to.be.a(\"string\"); pm.expect(j).to.have.property(\"data\"); });",
+                  "pm.test(\"4 arrays\", () => { [\"city\",\"car\",\"blog\",\"coupon\"].forEach(k => pm.expect(j.data[k]).to.be.an(\"array\")); });",
+                  "if (j.data.car.length) pm.collectionVariables.set(\"car_id\", j.data.car[0].car_id);"
+                ]
+              }
+            }
+          ],
+          "request": {
+            "method": "GET",
+            "header": [
+              {
+                "key": "Content-Type",
+                "value": "application/json",
+                "type": "text"
+              },
+              {
+                "key": "accept",
+                "value": "application/json",
+                "type": "text"
+              },
+              {
+                "key": "platform",
+                "value": "ANDROID",
+                "type": "text"
+              },
+              {
+                "key": "timezone",
+                "value": "5",
+                "type": "text"
+              },
+              {
+                "key": "language",
+                "value": "en",
+                "type": "text"
+              },
+              {
+                "key": "api_key",
+                "value": "1234",
+                "type": "text"
+              }
+            ],
+            "url": {
+              "raw": "{{base_url}}/dashboard",
+              "host": [
+                "{{base_url}}"
+              ],
+              "path": [
+                "dashboard"
+              ]
+            },
+            "description": "Home screen data. Cities, cars, blogs and coupons for the home screen. No body, no token.\n\n- city: active cities. car: all active cars (show_top is \"1\" for the 8 most-booked). blog: the 20 latest published posts. coupon: active **percentage** coupons only (flat-amount coupons cannot be shown by the app).\n- is_favourite is always 0 here and overall_fare is 0 (no dates, no token).\n- Any list can be [], never null."
+          },
+          "response": [
+            {
+              "name": "Home screen data",
+              "originalRequest": {
+                "method": "GET",
+                "header": [
+                  {
+                    "key": "Content-Type",
+                    "value": "application/json",
+                    "type": "text"
+                  },
+                  {
+                    "key": "accept",
+                    "value": "application/json",
+                    "type": "text"
+                  },
+                  {
+                    "key": "platform",
+                    "value": "ANDROID",
+                    "type": "text"
+                  },
+                  {
+                    "key": "timezone",
+                    "value": "5",
+                    "type": "text"
+                  },
+                  {
+                    "key": "language",
+                    "value": "en",
+                    "type": "text"
+                  },
+                  {
+                    "key": "api_key",
+                    "value": "1234",
+                    "type": "text"
+                  }
+                ],
+                "url": {
+                  "raw": "{{base_url}}/dashboard",
+                  "host": [
+                    "{{base_url}}"
+                  ],
+                  "path": [
+                    "dashboard"
+                  ]
+                }
+              },
+              "status": "OK",
+              "code": 200,
+              "_postman_previewlanguage": "json",
+              "header": [
+                {
+                  "key": "Content-Type",
+                  "value": "application/json; charset=utf-8"
+                }
+              ],
+              "cookie": [],
+              "body": "{\n  \"status\": 1,\n  \"message\": \"ok\",\n  \"data\": {\n    \"city\": [\n      {\n        \"city_id\": \"4\",\n        \"short_name\": \"DEL\",\n        \"name\": \"Delhi\",\n        \"address\": \"\",\n        \"image\": \"\",\n        \"status\": \"1\",\n        \"full_path\": \"https://veekaycabs.com/logo.png\"\n      }\n    ],\n    \"car\": [\n      {\n        \"car_id\": \"6b320eeba9ee2b30a7090759\",\n        \"is_favourite\": 0,\n        \"availability\": \"available\",\n        \"overall_fare\": 0,\n        \"city\": \"Delhi\",\n        \"place\": \"Malviya Nagar\",\n        \"name\": \"Toyota Innova Crysta\",\n        \"fuel\": \"Diesel\",\n        \"seats\": \"7\",\n        \"car_type\": \"MUV\",\n        \"transmission\": \"Automatic\",\n        \"price\": \"300\",\n        \"weekend_price\": \"340\",\n        \"description\": \"AC, Bluetooth, Airbags\",\n        \"image\": \"https://res.cloudinary.com/veekay/image/upload/cars/innova.jpg\",\n        \"home_delivery\": \"1\",\n        \"show_top\": \"0\",\n        \"show_hide\": \"1\",\n        \"vehicle_number\": \"DL2CAB5678\",\n        \"created\": \"2026-12-28 12:55:31\",\n        \"status\": \"1\",\n        \"hide_from\": null,\n        \"hide_to\": null,\n        \"sold_from\": null,\n        \"sold_to\": null,\n        \"refund_deposit\": \"10000\",\n        \"home_delivery_charge\": \"500\",\n        \"car_lat\": null,\n        \"car_long\": null,\n        \"hide_reason\": null,\n        \"sold_remark\": null\n      }\n    ],\n    \"blog\": [\n      {\n        \"id\": \"6b320eeca9ee2b30a709075d\",\n        \"title\": \"Top 5 road trips from Delhi\",\n        \"full_path_image\": \"https://res.cloudinary.com/veekay/image/upload/blogs/trips.jpg\"\n      }\n    ],\n    \"coupon\": [\n      {\n        \"id\": \"6b320eeca9ee2b30a709075f\",\n        \"name\": \"VEEKAY10\",\n        \"percent\": \"10\",\n        \"expiry\": \"2027-02-26\",\n        \"image\": \"\",\n        \"terms\": \"10% off on self-drive bookings\",\n        \"min_days\": \"1\",\n        \"secret\": \"\",\n        \"full_path\": \"https://veekaycabs.com/logo.png\"\n      }\n    ]\n  }\n}"
+            }
+          ]
+        },
+        {
+          "name": "6. carslist (Search cars)",
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "const j = pm.response.json();",
+                  "pm.test(\"HTTP 200 (always)\", () => pm.response.to.have.status(200));",
+                  "pm.test(\"envelope: status is number 0/1, message is string, data present\", () => { pm.expect(j.status).to.be.a(\"number\"); pm.expect([0, 1]).to.include(j.status); pm.expect(j.message).to.be.a(\"string\"); pm.expect(j).to.have.property(\"data\"); });",
+                  "pm.test(\"data is an array\", () => pm.expect(j.data).to.be.an(\"array\"));",
+                  "const free = j.data.find(c => c.availability === \"available\"); if (free) pm.collectionVariables.set(\"car_id\", free.car_id);",
+                  "if (j.data.length) pm.test(\"car types\", () => { const c = j.data[0]; pm.expect(c.car_id).to.be.a(\"string\"); pm.expect(c.is_favourite).to.be.a(\"number\"); pm.expect(c.overall_fare).to.be.a(\"number\"); pm.expect(c.seats).to.be.a(\"string\"); });"
+                ]
+              }
+            }
+          ],
+          "request": {
+            "method": "POST",
+            "header": [
+              {
+                "key": "Content-Type",
+                "value": "application/json",
+                "type": "text"
+              },
+              {
+                "key": "accept",
+                "value": "application/json",
+                "type": "text"
+              },
+              {
+                "key": "platform",
+                "value": "ANDROID",
+                "type": "text"
+              },
+              {
+                "key": "timezone",
+                "value": "5",
+                "type": "text"
+              },
+              {
+                "key": "language",
+                "value": "en",
+                "type": "text"
+              },
+              {
+                "key": "api_key",
+                "value": "1234",
+                "type": "text"
+              }
+            ],
+            "url": {
+              "raw": "{{base_url}}/carslist",
+              "host": [
+                "{{base_url}}"
+              ],
+              "path": [
+                "carslist"
+              ]
+            },
+            "description": "Search cars. Cars with availability and the fare for the requested period. The token is optional (it only marks favourites).\n\n- Filters are case-insensitive.\n- availability is \"booked\" when a confirmed/active booking overlaps the dates, otherwise \"available\". Booked cars are listed last.\n- overall_fare = hours (rounded up) x hourly price (the weekend price when pickup is Saturday or Sunday). It excludes GST, delivery charge and deposit; those come in checkout.\n- No match returns \"data\": [].",
+            "body": {
+              "mode": "raw",
+              "raw": "{\n  \"city_id\": 4,\n  \"start_datetime\": \"{{start_datetime}}\",\n  \"end_datetime\": \"{{end_datetime}}\",\n  \"token\": \"{{token}}\",\n  \"fuel\": \"\",\n  \"seats\": \"\",\n  \"car_type\": \"\",\n  \"transmission\": \"\"\n}",
+              "options": {
+                "raw": {
+                  "language": "json"
+                }
+              }
+            }
+          },
+          "response": [
+            {
+              "name": "All cars for the dates",
+              "originalRequest": {
+                "method": "POST",
+                "header": [
+                  {
+                    "key": "Content-Type",
+                    "value": "application/json",
+                    "type": "text"
+                  },
+                  {
+                    "key": "accept",
+                    "value": "application/json",
+                    "type": "text"
+                  },
+                  {
+                    "key": "platform",
+                    "value": "ANDROID",
+                    "type": "text"
+                  },
+                  {
+                    "key": "timezone",
+                    "value": "5",
+                    "type": "text"
+                  },
+                  {
+                    "key": "language",
+                    "value": "en",
+                    "type": "text"
+                  },
+                  {
+                    "key": "api_key",
+                    "value": "1234",
+                    "type": "text"
+                  }
+                ],
+                "url": {
+                  "raw": "{{base_url}}/carslist",
+                  "host": [
+                    "{{base_url}}"
+                  ],
+                  "path": [
+                    "carslist"
+                  ]
+                },
+                "body": {
+                  "mode": "raw",
+                  "raw": "{\n  \"city_id\": 4,\n  \"start_datetime\": \"27-01-02 9:30\",\n  \"end_datetime\": \"27-01-04 18:30\",\n  \"token\": \"<user token>\",\n  \"fuel\": \"\",\n  \"seats\": \"\",\n  \"car_type\": \"\",\n  \"transmission\": \"\"\n}",
+                  "options": {
+                    "raw": {
+                      "language": "json"
+                    }
+                  }
+                }
+              },
+              "status": "OK",
+              "code": 200,
+              "_postman_previewlanguage": "json",
+              "header": [
+                {
+                  "key": "Content-Type",
+                  "value": "application/json; charset=utf-8"
+                }
+              ],
+              "cookie": [],
+              "body": "{\n  \"status\": 1,\n  \"message\": \"ok\",\n  \"data\": [\n    {\n      \"car_id\": \"6b320eeba9ee2b30a7090754\",\n      \"is_favourite\": 0,\n      \"availability\": \"available\",\n      \"overall_fare\": 8550,\n      \"city\": \"Delhi\",\n      \"place\": \"Malviya Nagar\",\n      \"name\": \"Maruti Swift\",\n      \"fuel\": \"Petrol\",\n      \"seats\": \"5\",\n      \"car_type\": \"Hatch Back\",\n      \"transmission\": \"Manual\",\n      \"price\": \"120\",\n      \"weekend_price\": \"150\",\n      \"description\": \"AC, Bluetooth, Airbags\",\n      \"image\": \"https://res.cloudinary.com/veekay/image/upload/cars/swift.jpg\",\n      \"home_delivery\": \"1\",\n      \"show_top\": \"0\",\n      \"show_hide\": \"1\",\n      \"vehicle_number\": \"DL1CAB1234\",\n      \"created\": \"2026-12-28 12:55:31\",\n      \"status\": \"1\",\n      \"hide_from\": null,\n      \"hide_to\": null,\n      \"sold_from\": null,\n      \"sold_to\": null,\n      \"refund_deposit\": \"5000\",\n      \"home_delivery_charge\": \"500\",\n      \"car_lat\": null,\n      \"car_long\": null,\n      \"hide_reason\": null,\n      \"sold_remark\": null\n    }\n  ]\n}"
+            },
+            {
+              "name": "Filtered: Petrol, 5 seats, Hatch Back, Mannual",
+              "originalRequest": {
+                "method": "POST",
+                "header": [
+                  {
+                    "key": "Content-Type",
+                    "value": "application/json",
+                    "type": "text"
+                  },
+                  {
+                    "key": "accept",
+                    "value": "application/json",
+                    "type": "text"
+                  },
+                  {
+                    "key": "platform",
+                    "value": "ANDROID",
+                    "type": "text"
+                  },
+                  {
+                    "key": "timezone",
+                    "value": "5",
+                    "type": "text"
+                  },
+                  {
+                    "key": "language",
+                    "value": "en",
+                    "type": "text"
+                  },
+                  {
+                    "key": "api_key",
+                    "value": "1234",
+                    "type": "text"
+                  }
+                ],
+                "url": {
+                  "raw": "{{base_url}}/carslist",
+                  "host": [
+                    "{{base_url}}"
+                  ],
+                  "path": [
+                    "carslist"
+                  ]
+                },
+                "body": {
+                  "mode": "raw",
+                  "raw": "{\n  \"city_id\": 4,\n  \"start_datetime\": \"27-01-02 9:30\",\n  \"end_datetime\": \"27-01-04 18:30\",\n  \"token\": \"<user token>\",\n  \"fuel\": \"Petrol\",\n  \"seats\": \"5\",\n  \"car_type\": \"Hatch Back\",\n  \"transmission\": \"Mannual\"\n}",
+                  "options": {
+                    "raw": {
+                      "language": "json"
+                    }
+                  }
+                }
+              },
+              "status": "OK",
+              "code": 200,
+              "_postman_previewlanguage": "json",
+              "header": [
+                {
+                  "key": "Content-Type",
+                  "value": "application/json; charset=utf-8"
+                }
+              ],
+              "cookie": [],
+              "body": "{\n  \"status\": 1,\n  \"message\": \"ok\",\n  \"data\": [\n    {\n      \"car_id\": \"6b320eeba9ee2b30a7090754\",\n      \"is_favourite\": 0,\n      \"availability\": \"available\",\n      \"overall_fare\": 8550,\n      \"city\": \"Delhi\",\n      \"place\": \"Malviya Nagar\",\n      \"name\": \"Maruti Swift\",\n      \"fuel\": \"Petrol\",\n      \"seats\": \"5\",\n      \"car_type\": \"Hatch Back\",\n      \"transmission\": \"Manual\",\n      \"price\": \"120\",\n      \"weekend_price\": \"150\",\n      \"description\": \"AC, Bluetooth, Airbags\",\n      \"image\": \"https://res.cloudinary.com/veekay/image/upload/cars/swift.jpg\",\n      \"home_delivery\": \"1\",\n      \"show_top\": \"0\",\n      \"show_hide\": \"1\",\n      \"vehicle_number\": \"DL1CAB1234\",\n      \"created\": \"2026-12-28 12:55:31\",\n      \"status\": \"1\",\n      \"hide_from\": null,\n      \"hide_to\": null,\n      \"sold_from\": null,\n      \"sold_to\": null,\n      \"refund_deposit\": \"5000\",\n      \"home_delivery_charge\": \"500\",\n      \"car_lat\": null,\n      \"car_long\": null,\n      \"hide_reason\": null,\n      \"sold_remark\": null\n    }\n  ]\n}"
+            },
+            {
+              "name": "No match -> empty list, never null",
+              "originalRequest": {
+                "method": "POST",
+                "header": [
+                  {
+                    "key": "Content-Type",
+                    "value": "application/json",
+                    "type": "text"
+                  },
+                  {
+                    "key": "accept",
+                    "value": "application/json",
+                    "type": "text"
+                  },
+                  {
+                    "key": "platform",
+                    "value": "ANDROID",
+                    "type": "text"
+                  },
+                  {
+                    "key": "timezone",
+                    "value": "5",
+                    "type": "text"
+                  },
+                  {
+                    "key": "language",
+                    "value": "en",
+                    "type": "text"
+                  },
+                  {
+                    "key": "api_key",
+                    "value": "1234",
+                    "type": "text"
+                  }
+                ],
+                "url": {
+                  "raw": "{{base_url}}/carslist",
+                  "host": [
+                    "{{base_url}}"
+                  ],
+                  "path": [
+                    "carslist"
+                  ]
+                },
+                "body": {
+                  "mode": "raw",
+                  "raw": "{\n  \"city_id\": 4,\n  \"start_datetime\": \"27-01-02 9:30\",\n  \"end_datetime\": \"27-01-04 18:30\",\n  \"token\": \"<user token>\",\n  \"fuel\": \"Electric\",\n  \"seats\": \"\",\n  \"car_type\": \"\",\n  \"transmission\": \"\"\n}",
+                  "options": {
+                    "raw": {
+                      "language": "json"
+                    }
+                  }
+                }
+              },
+              "status": "OK",
+              "code": 200,
+              "_postman_previewlanguage": "json",
+              "header": [
+                {
+                  "key": "Content-Type",
+                  "value": "application/json; charset=utf-8"
+                }
+              ],
+              "cookie": [],
+              "body": "{\n  \"status\": 1,\n  \"message\": \"ok\",\n  \"data\": []\n}"
+            }
+          ]
+        },
+        {
+          "name": "7. favoritelist (Favourite cars)",
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "const j = pm.response.json();",
+                  "pm.test(\"HTTP 200 (always)\", () => pm.response.to.have.status(200));",
+                  "pm.test(\"envelope: status is number 0/1, message is string, data present\", () => { pm.expect(j.status).to.be.a(\"number\"); pm.expect([0, 1]).to.include(j.status); pm.expect(j.message).to.be.a(\"string\"); pm.expect(j).to.have.property(\"data\"); });",
+                  "pm.test(\"array\", () => pm.expect(j.data).to.be.an(\"array\"));"
+                ]
+              }
+            }
+          ],
+          "request": {
+            "method": "POST",
+            "header": [
+              {
+                "key": "Content-Type",
+                "value": "application/json",
+                "type": "text"
+              },
+              {
+                "key": "accept",
+                "value": "application/json",
+                "type": "text"
+              },
+              {
+                "key": "platform",
+                "value": "ANDROID",
+                "type": "text"
+              },
+              {
+                "key": "timezone",
+                "value": "5",
+                "type": "text"
+              },
+              {
+                "key": "language",
+                "value": "en",
+                "type": "text"
+              },
+              {
+                "key": "api_key",
+                "value": "1234",
+                "type": "text"
+              }
+            ],
+            "url": {
+              "raw": "{{base_url}}/favoritelist",
+              "host": [
+                "{{base_url}}"
+              ],
+              "path": [
+                "favoritelist"
+              ]
+            },
+            "description": "Favourite cars. The customer's favourite cars (Car objects, `is_favourite` = 1).\n\n- [] when there are none.",
+            "body": {
+              "mode": "raw",
+              "raw": "{\n  \"token\": \"{{token}}\"\n}",
+              "options": {
+                "raw": {
+                  "language": "json"
+                }
+              }
+            }
+          },
+          "response": [
+            {
+              "name": "No favourites yet -> []",
+              "originalRequest": {
+                "method": "POST",
+                "header": [
+                  {
+                    "key": "Content-Type",
+                    "value": "application/json",
+                    "type": "text"
+                  },
+                  {
+                    "key": "accept",
+                    "value": "application/json",
+                    "type": "text"
+                  },
+                  {
+                    "key": "platform",
+                    "value": "ANDROID",
+                    "type": "text"
+                  },
+                  {
+                    "key": "timezone",
+                    "value": "5",
+                    "type": "text"
+                  },
+                  {
+                    "key": "language",
+                    "value": "en",
+                    "type": "text"
+                  },
+                  {
+                    "key": "api_key",
+                    "value": "1234",
+                    "type": "text"
+                  }
+                ],
+                "url": {
+                  "raw": "{{base_url}}/favoritelist",
+                  "host": [
+                    "{{base_url}}"
+                  ],
+                  "path": [
+                    "favoritelist"
+                  ]
+                },
+                "body": {
+                  "mode": "raw",
+                  "raw": "{\n  \"token\": \"<user token>\"\n}",
+                  "options": {
+                    "raw": {
+                      "language": "json"
+                    }
+                  }
+                }
+              },
+              "status": "OK",
+              "code": 200,
+              "_postman_previewlanguage": "json",
+              "header": [
+                {
+                  "key": "Content-Type",
+                  "value": "application/json; charset=utf-8"
+                }
+              ],
+              "cookie": [],
+              "body": "{\n  \"status\": 1,\n  \"message\": \"ok\",\n  \"data\": []\n}"
+            },
+            {
+              "name": "Favourite cars",
+              "originalRequest": {
+                "method": "POST",
+                "header": [
+                  {
+                    "key": "Content-Type",
+                    "value": "application/json",
+                    "type": "text"
+                  },
+                  {
+                    "key": "accept",
+                    "value": "application/json",
+                    "type": "text"
+                  },
+                  {
+                    "key": "platform",
+                    "value": "ANDROID",
+                    "type": "text"
+                  },
+                  {
+                    "key": "timezone",
+                    "value": "5",
+                    "type": "text"
+                  },
+                  {
+                    "key": "language",
+                    "value": "en",
+                    "type": "text"
+                  },
+                  {
+                    "key": "api_key",
+                    "value": "1234",
+                    "type": "text"
+                  }
+                ],
+                "url": {
+                  "raw": "{{base_url}}/favoritelist",
+                  "host": [
+                    "{{base_url}}"
+                  ],
+                  "path": [
+                    "favoritelist"
+                  ]
+                },
+                "body": {
+                  "mode": "raw",
+                  "raw": "{\n  \"token\": \"<user token>\"\n}",
+                  "options": {
+                    "raw": {
+                      "language": "json"
+                    }
+                  }
+                }
+              },
+              "status": "OK",
+              "code": 200,
+              "_postman_previewlanguage": "json",
+              "header": [
+                {
+                  "key": "Content-Type",
+                  "value": "application/json; charset=utf-8"
+                }
+              ],
+              "cookie": [],
+              "body": "{\n  \"status\": 1,\n  \"message\": \"ok\",\n  \"data\": [\n    {\n      \"car_id\": \"6b320eeba9ee2b30a7090754\",\n      \"is_favourite\": 1,\n      \"availability\": \"available\",\n      \"overall_fare\": 0,\n      \"city\": \"Delhi\",\n      \"place\": \"Malviya Nagar\",\n      \"name\": \"Maruti Swift\",\n      \"fuel\": \"Petrol\",\n      \"seats\": \"5\",\n      \"car_type\": \"Hatch Back\",\n      \"transmission\": \"Manual\",\n      \"price\": \"120\",\n      \"weekend_price\": \"150\",\n      \"description\": \"AC, Bluetooth, Airbags\",\n      \"image\": \"https://res.cloudinary.com/veekay/image/upload/cars/swift.jpg\",\n      \"home_delivery\": \"1\",\n      \"show_top\": \"0\",\n      \"show_hide\": \"1\",\n      \"vehicle_number\": \"DL1CAB1234\",\n      \"created\": \"2026-12-28 12:55:31\",\n      \"status\": \"1\",\n      \"hide_from\": null,\n      \"hide_to\": null,\n      \"sold_from\": null,\n      \"sold_to\": null,\n      \"refund_deposit\": \"5000\",\n      \"home_delivery_charge\": \"500\",\n      \"car_lat\": null,\n      \"car_long\": null,\n      \"hide_reason\": null,\n      \"sold_remark\": null\n    }\n  ]\n}"
+            }
+          ]
+        },
+        {
+          "name": "8. favorite (Add / remove favourite)",
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "const j = pm.response.json();",
+                  "pm.test(\"HTTP 200 (always)\", () => pm.response.to.have.status(200));",
+                  "pm.test(\"envelope: status is number 0/1, message is string, data present\", () => { pm.expect(j.status).to.be.a(\"number\"); pm.expect([0, 1]).to.include(j.status); pm.expect(j.message).to.be.a(\"string\"); pm.expect(j).to.have.property(\"data\"); });",
+                  "pm.test(\"data is null\", () => pm.expect(j.data).to.equal(null));"
+                ]
+              }
+            }
+          ],
+          "request": {
+            "method": "POST",
+            "header": [
+              {
+                "key": "Content-Type",
+                "value": "application/json",
+                "type": "text"
+              },
+              {
+                "key": "accept",
+                "value": "application/json",
+                "type": "text"
+              },
+              {
+                "key": "platform",
+                "value": "ANDROID",
+                "type": "text"
+              },
+              {
+                "key": "timezone",
+                "value": "5",
+                "type": "text"
+              },
+              {
+                "key": "language",
+                "value": "en",
+                "type": "text"
+              },
+              {
+                "key": "api_key",
+                "value": "1234",
+                "type": "text"
+              }
+            ],
+            "url": {
+              "raw": "{{base_url}}/favorite",
+              "host": [
+                "{{base_url}}"
+              ],
+              "path": [
+                "favorite"
+              ]
+            },
+            "description": "Add / remove favourite. Adds or removes a favourite car.\n\n- Adding twice is fine.",
+            "body": {
+              "mode": "raw",
+              "raw": "{\n  \"car_id\": \"{{car_id}}\",\n  \"token\": \"{{token}}\",\n  \"favorite\": 1\n}",
+              "options": {
+                "raw": {
+                  "language": "json"
+                }
+              }
+            }
+          },
+          "response": [
+            {
+              "name": "Add to favourites",
+              "originalRequest": {
+                "method": "POST",
+                "header": [
+                  {
+                    "key": "Content-Type",
+                    "value": "application/json",
+                    "type": "text"
+                  },
+                  {
+                    "key": "accept",
+                    "value": "application/json",
+                    "type": "text"
+                  },
+                  {
+                    "key": "platform",
+                    "value": "ANDROID",
+                    "type": "text"
+                  },
+                  {
+                    "key": "timezone",
+                    "value": "5",
+                    "type": "text"
+                  },
+                  {
+                    "key": "language",
+                    "value": "en",
+                    "type": "text"
+                  },
+                  {
+                    "key": "api_key",
+                    "value": "1234",
+                    "type": "text"
+                  }
+                ],
+                "url": {
+                  "raw": "{{base_url}}/favorite",
+                  "host": [
+                    "{{base_url}}"
+                  ],
+                  "path": [
+                    "favorite"
+                  ]
+                },
+                "body": {
+                  "mode": "raw",
+                  "raw": "{\n  \"car_id\": \"6b320eeba9ee2b30a7090754\",\n  \"token\": \"<user token>\",\n  \"favorite\": 1\n}",
+                  "options": {
+                    "raw": {
+                      "language": "json"
+                    }
+                  }
+                }
+              },
+              "status": "OK",
+              "code": 200,
+              "_postman_previewlanguage": "json",
+              "header": [
+                {
+                  "key": "Content-Type",
+                  "value": "application/json; charset=utf-8"
+                }
+              ],
+              "cookie": [],
+              "body": "{\n  \"status\": 1,\n  \"message\": \"Updated\",\n  \"data\": null\n}"
+            },
+            {
+              "name": "Remove from favourites",
+              "originalRequest": {
+                "method": "POST",
+                "header": [
+                  {
+                    "key": "Content-Type",
+                    "value": "application/json",
+                    "type": "text"
+                  },
+                  {
+                    "key": "accept",
+                    "value": "application/json",
+                    "type": "text"
+                  },
+                  {
+                    "key": "platform",
+                    "value": "ANDROID",
+                    "type": "text"
+                  },
+                  {
+                    "key": "timezone",
+                    "value": "5",
+                    "type": "text"
+                  },
+                  {
+                    "key": "language",
+                    "value": "en",
+                    "type": "text"
+                  },
+                  {
+                    "key": "api_key",
+                    "value": "1234",
+                    "type": "text"
+                  }
+                ],
+                "url": {
+                  "raw": "{{base_url}}/favorite",
+                  "host": [
+                    "{{base_url}}"
+                  ],
+                  "path": [
+                    "favorite"
+                  ]
+                },
+                "body": {
+                  "mode": "raw",
+                  "raw": "{\n  \"car_id\": \"6b320eeba9ee2b30a7090754\",\n  \"token\": \"<user token>\",\n  \"favorite\": 0\n}",
+                  "options": {
+                    "raw": {
+                      "language": "json"
+                    }
+                  }
+                }
+              },
+              "status": "OK",
+              "code": 200,
+              "_postman_previewlanguage": "json",
+              "header": [
+                {
+                  "key": "Content-Type",
+                  "value": "application/json; charset=utf-8"
+                }
+              ],
+              "cookie": [],
+              "body": "{\n  \"status\": 1,\n  \"message\": \"Updated\",\n  \"data\": null\n}"
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "name": "Booking",
+      "item": [
+        {
+          "name": "9. checkcoupon (Validate a coupon)",
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "const j = pm.response.json();",
+                  "pm.test(\"HTTP 200 (always)\", () => pm.response.to.have.status(200));",
+                  "pm.test(\"envelope: status is number 0/1, message is string, data present\", () => { pm.expect(j.status).to.be.a(\"number\"); pm.expect([0, 1]).to.include(j.status); pm.expect(j.message).to.be.a(\"string\"); pm.expect(j).to.have.property(\"data\"); });",
+                  "pm.test(\"status 1 and a message\", () => { pm.expect(j.status).to.equal(1); pm.expect(j.data).to.equal(null); });"
+                ]
+              }
+            }
+          ],
+          "request": {
+            "method": "POST",
+            "header": [
+              {
+                "key": "Content-Type",
+                "value": "application/json",
+                "type": "text"
+              },
+              {
+                "key": "accept",
+                "value": "application/json",
+                "type": "text"
+              },
+              {
+                "key": "platform",
+                "value": "ANDROID",
+                "type": "text"
+              },
+              {
+                "key": "timezone",
+                "value": "5",
+                "type": "text"
+              },
+              {
+                "key": "language",
+                "value": "en",
+                "type": "text"
+              },
+              {
+                "key": "api_key",
+                "value": "1234",
+                "type": "text"
+              }
+            ],
+            "url": {
+              "raw": "{{base_url}}/checkcoupon",
+              "host": [
+                "{{base_url}}"
+              ],
+              "path": [
+                "checkcoupon"
+              ]
+            },
+            "description": "Validate a coupon. Checks a coupon code.\n\n- A valid coupon returns status 1 with the message **exactly** This is valid coupon.\n- Any other message (still status 1) is the reason it was rejected and is shown to the customer: Invalid or expired coupon, Coupon usage limit reached.\n- Minimum-amount rules are applied later, in checkout.",
+            "body": {
+              "mode": "raw",
+              "raw": "{\n  \"coupon\": \"{{coupon}}\",\n  \"total_booking_days\": \"3\",\n  \"token\": \"{{token}}\"\n}",
+              "options": {
+                "raw": {
+                  "language": "json"
+                }
+              }
+            }
+          },
+          "response": [
+            {
+              "name": "Valid coupon (message must equal exactly \"This is valid coupon\")",
+              "originalRequest": {
+                "method": "POST",
+                "header": [
+                  {
+                    "key": "Content-Type",
+                    "value": "application/json",
+                    "type": "text"
+                  },
+                  {
+                    "key": "accept",
+                    "value": "application/json",
+                    "type": "text"
+                  },
+                  {
+                    "key": "platform",
+                    "value": "ANDROID",
+                    "type": "text"
+                  },
+                  {
+                    "key": "timezone",
+                    "value": "5",
+                    "type": "text"
+                  },
+                  {
+                    "key": "language",
+                    "value": "en",
+                    "type": "text"
+                  },
+                  {
+                    "key": "api_key",
+                    "value": "1234",
+                    "type": "text"
+                  }
+                ],
+                "url": {
+                  "raw": "{{base_url}}/checkcoupon",
+                  "host": [
+                    "{{base_url}}"
+                  ],
+                  "path": [
+                    "checkcoupon"
+                  ]
+                },
+                "body": {
+                  "mode": "raw",
+                  "raw": "{\n  \"coupon\": \"VEEKAY10\",\n  \"total_booking_days\": \"3\",\n  \"token\": \"<user token>\"\n}",
+                  "options": {
+                    "raw": {
+                      "language": "json"
+                    }
+                  }
+                }
+              },
+              "status": "OK",
+              "code": 200,
+              "_postman_previewlanguage": "json",
+              "header": [
+                {
+                  "key": "Content-Type",
+                  "value": "application/json; charset=utf-8"
+                }
+              ],
+              "cookie": [],
+              "body": "{\n  \"status\": 1,\n  \"message\": \"This is valid coupon\",\n  \"data\": null\n}"
+            },
+            {
+              "name": "Expired coupon (status is still 1; the message is shown to the user)",
+              "originalRequest": {
+                "method": "POST",
+                "header": [
+                  {
+                    "key": "Content-Type",
+                    "value": "application/json",
+                    "type": "text"
+                  },
+                  {
+                    "key": "accept",
+                    "value": "application/json",
+                    "type": "text"
+                  },
+                  {
+                    "key": "platform",
+                    "value": "ANDROID",
+                    "type": "text"
+                  },
+                  {
+                    "key": "timezone",
+                    "value": "5",
+                    "type": "text"
+                  },
+                  {
+                    "key": "language",
+                    "value": "en",
+                    "type": "text"
+                  },
+                  {
+                    "key": "api_key",
+                    "value": "1234",
+                    "type": "text"
+                  }
+                ],
+                "url": {
+                  "raw": "{{base_url}}/checkcoupon",
+                  "host": [
+                    "{{base_url}}"
+                  ],
+                  "path": [
+                    "checkcoupon"
+                  ]
+                },
+                "body": {
+                  "mode": "raw",
+                  "raw": "{\n  \"coupon\": \"EXPIRED5\",\n  \"total_booking_days\": \"3\",\n  \"token\": \"<user token>\"\n}",
+                  "options": {
+                    "raw": {
+                      "language": "json"
+                    }
+                  }
+                }
+              },
+              "status": "OK",
+              "code": 200,
+              "_postman_previewlanguage": "json",
+              "header": [
+                {
+                  "key": "Content-Type",
+                  "value": "application/json; charset=utf-8"
+                }
+              ],
+              "cookie": [],
+              "body": "{\n  \"status\": 1,\n  \"message\": \"Invalid or expired coupon\",\n  \"data\": null\n}"
+            }
+          ]
+        },
+        {
+          "name": "10. checkout (Create a booking (before payment))",
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "const j = pm.response.json();",
+                  "pm.test(\"HTTP 200 (always)\", () => pm.response.to.have.status(200));",
+                  "pm.test(\"envelope: status is number 0/1, message is string, data present\", () => { pm.expect(j.status).to.be.a(\"number\"); pm.expect([0, 1]).to.include(j.status); pm.expect(j.message).to.be.a(\"string\"); pm.expect(j).to.have.property(\"data\"); });",
+                  "if (j.status === 1) { pm.collectionVariables.set(\"booking_id\", j.data.booking_id); pm.test(\"numbers\", () => { [\"booking_id\",\"city_id\",\"overall_fare\",\"net_payable\"].forEach(k => pm.expect(j.data[k]).to.be.a(\"number\")); }); pm.test(\"dates YYYY-MM-DD HH:MM:SS\", () => { pm.expect(j.data.start_datetime).to.match(/^\\d{4}-\\d\\d-\\d\\d \\d\\d:\\d\\d:\\d\\d$/); }); pm.test(\"coupon percent is a whole-number string\", () => pm.expect(j.data.coupon_discount_percent).to.match(/^\\d+$/)); }"
+                ]
+              }
+            }
+          ],
+          "request": {
+            "method": "POST",
+            "header": [
+              {
+                "key": "Content-Type",
+                "value": "application/json",
+                "type": "text"
+              },
+              {
+                "key": "accept",
+                "value": "application/json",
+                "type": "text"
+              },
+              {
+                "key": "platform",
+                "value": "ANDROID",
+                "type": "text"
+              },
+              {
+                "key": "timezone",
+                "value": "5",
+                "type": "text"
+              },
+              {
+                "key": "language",
+                "value": "en",
+                "type": "text"
+              },
+              {
+                "key": "api_key",
+                "value": "1234",
+                "type": "text"
+              }
+            ],
+            "url": {
+              "raw": "{{base_url}}/checkout",
+              "host": [
+                "{{base_url}}"
+              ],
+              "path": [
+                "checkout"
+              ]
+            },
+            "description": "Create a booking (before payment). Checks the car is free, prices the booking and creates it as **pending**. Returns the Checkout object the pay screen needs.\n\n- booking_id, city_id, overall_fare and net_payable are **numbers**; everything else is a string. All amounts are whole rupees.\n- overall_fare = rental fare. net_payable = fare - coupon + 5% GST + delivery charge + refundable deposit.\n- The app shows payable = net_payable - 5% and lets the customer pay payable or payable / 10 (10% advance). Whatever is paid, the booking's total becomes payable, so no 5% is left over as balance.\n- Errors (status 0): car not available, pickup in the past, return before pickup, duration over 90 days, delivery address missing, invalid/expired coupon, coupon minimum not met.\n- An unpaid checkout stays *pending* and does not appear in mybookings.",
+            "body": {
+              "mode": "raw",
+              "raw": "{\n  \"car_id\": \"{{car_id}}\",\n  \"city_id\": 4,\n  \"start_datetime\": \"{{start_datetime}}\",\n  \"end_datetime\": \"{{end_datetime}}\",\n  \"coupon\": null,\n  \"home_delivery\": \"0\",\n  \"home_address\": \"\",\n  \"token\": \"{{token}}\"\n}",
+              "options": {
+                "raw": {
+                  "language": "json"
+                }
+              }
+            }
+          },
+          "response": [
+            {
+              "name": "Booking created (pending payment)",
+              "originalRequest": {
+                "method": "POST",
+                "header": [
+                  {
+                    "key": "Content-Type",
+                    "value": "application/json",
+                    "type": "text"
+                  },
+                  {
+                    "key": "accept",
+                    "value": "application/json",
+                    "type": "text"
+                  },
+                  {
+                    "key": "platform",
+                    "value": "ANDROID",
+                    "type": "text"
+                  },
+                  {
+                    "key": "timezone",
+                    "value": "5",
+                    "type": "text"
+                  },
+                  {
+                    "key": "language",
+                    "value": "en",
+                    "type": "text"
+                  },
+                  {
+                    "key": "api_key",
+                    "value": "1234",
+                    "type": "text"
+                  }
+                ],
+                "url": {
+                  "raw": "{{base_url}}/checkout",
+                  "host": [
+                    "{{base_url}}"
+                  ],
+                  "path": [
+                    "checkout"
+                  ]
+                },
+                "body": {
+                  "mode": "raw",
+                  "raw": "{\n  \"car_id\": \"6b320eeba9ee2b30a7090754\",\n  \"city_id\": 4,\n  \"start_datetime\": \"27-01-02 9:30\",\n  \"end_datetime\": \"27-01-04 18:30\",\n  \"coupon\": \"VEEKAY10\",\n  \"home_delivery\": \"1\",\n  \"home_address\": \"Plot 5, Malviya Nagar, Jaipur\",\n  \"token\": \"<user token>\"\n}",
+                  "options": {
+                    "raw": {
+                      "language": "json"
+                    }
+                  }
+                }
+              },
+              "status": "OK",
+              "code": 200,
+              "_postman_previewlanguage": "json",
+              "header": [
+                {
+                  "key": "Content-Type",
+                  "value": "application/json; charset=utf-8"
+                }
+              ],
+              "cookie": [],
+              "body": "{\n  \"status\": 1,\n  \"message\": \"ok\",\n  \"data\": {\n    \"booking_id\": 1,\n    \"car_id\": \"6b320eeba9ee2b30a7090754\",\n    \"user_id\": \"6b320eeca9ee2b30a7090769\",\n    \"city_id\": 4,\n    \"start_datetime\": \"2027-01-02 09:30:00\",\n    \"end_datetime\": \"2027-01-04 18:30:00\",\n    \"name\": \"Maruti Swift\",\n    \"fuel\": \"Petrol\",\n    \"seats\": \"5\",\n    \"car_type\": \"Hatch Back\",\n    \"transmission\": \"Manual\",\n    \"duration\": \"2 Days 9 Hours\",\n    \"place\": \"Malviya Nagar\",\n    \"image\": \"https://res.cloudinary.com/veekay/image/upload/cars/swift.jpg\",\n    \"vehicle_number\": \"DL1CAB1234\",\n    \"regular_price\": \"120\",\n    \"weekend_price\": \"150\",\n    \"overall_fare\": 8550,\n    \"refundable_deposit\": \"5000\",\n    \"coupon_applied\": \"VEEKAY10\",\n    \"coupon_discount_percent\": \"10\",\n    \"net_payable\": 13580\n  }\n}"
+            },
+            {
+              "name": "Car not available for these dates",
+              "originalRequest": {
+                "method": "POST",
+                "header": [
+                  {
+                    "key": "Content-Type",
+                    "value": "application/json",
+                    "type": "text"
+                  },
+                  {
+                    "key": "accept",
+                    "value": "application/json",
+                    "type": "text"
+                  },
+                  {
+                    "key": "platform",
+                    "value": "ANDROID",
+                    "type": "text"
+                  },
+                  {
+                    "key": "timezone",
+                    "value": "5",
+                    "type": "text"
+                  },
+                  {
+                    "key": "language",
+                    "value": "en",
+                    "type": "text"
+                  },
+                  {
+                    "key": "api_key",
+                    "value": "1234",
+                    "type": "text"
+                  }
+                ],
+                "url": {
+                  "raw": "{{base_url}}/checkout",
+                  "host": [
+                    "{{base_url}}"
+                  ],
+                  "path": [
+                    "checkout"
+                  ]
+                },
+                "body": {
+                  "mode": "raw",
+                  "raw": "{\n  \"car_id\": \"6b320eeba9ee2b30a7090754\",\n  \"city_id\": 4,\n  \"start_datetime\": \"27-01-17 11:30\",\n  \"end_datetime\": \"27-01-17 17:30\",\n  \"coupon\": null,\n  \"home_delivery\": \"0\",\n  \"home_address\": \"\",\n  \"token\": \"<user token>\"\n}",
+                  "options": {
+                    "raw": {
+                      "language": "json"
+                    }
+                  }
+                }
+              },
+              "status": "OK",
+              "code": 200,
+              "_postman_previewlanguage": "json",
+              "header": [
+                {
+                  "key": "Content-Type",
+                  "value": "application/json; charset=utf-8"
+                }
+              ],
+              "cookie": [],
+              "body": "{\n  \"status\": 0,\n  \"message\": \"Car is not available for selected dates\",\n  \"data\": null\n}"
+            },
+            {
+              "name": "Second checkout, no coupon, pickup from the office",
+              "originalRequest": {
+                "method": "POST",
+                "header": [
+                  {
+                    "key": "Content-Type",
+                    "value": "application/json",
+                    "type": "text"
+                  },
+                  {
+                    "key": "accept",
+                    "value": "application/json",
+                    "type": "text"
+                  },
+                  {
+                    "key": "platform",
+                    "value": "ANDROID",
+                    "type": "text"
+                  },
+                  {
+                    "key": "timezone",
+                    "value": "5",
+                    "type": "text"
+                  },
+                  {
+                    "key": "language",
+                    "value": "en",
+                    "type": "text"
+                  },
+                  {
+                    "key": "api_key",
+                    "value": "1234",
+                    "type": "text"
+                  }
+                ],
+                "url": {
+                  "raw": "{{base_url}}/checkout",
+                  "host": [
+                    "{{base_url}}"
+                  ],
+                  "path": [
+                    "checkout"
+                  ]
+                },
+                "body": {
+                  "mode": "raw",
+                  "raw": "{\n  \"car_id\": \"6b320eeba9ee2b30a7090754\",\n  \"city_id\": 4,\n  \"start_datetime\": \"27-01-27 9:30\",\n  \"end_datetime\": \"27-01-28 9:30\",\n  \"coupon\": null,\n  \"home_delivery\": \"0\",\n  \"home_address\": \"\",\n  \"token\": \"<user token>\"\n}",
+                  "options": {
+                    "raw": {
+                      "language": "json"
+                    }
+                  }
+                }
+              },
+              "status": "OK",
+              "code": 200,
+              "_postman_previewlanguage": "json",
+              "header": [
+                {
+                  "key": "Content-Type",
+                  "value": "application/json; charset=utf-8"
+                }
+              ],
+              "cookie": [],
+              "body": "{\n  \"status\": 1,\n  \"message\": \"ok\",\n  \"data\": {\n    \"booking_id\": 3,\n    \"car_id\": \"6b320eeba9ee2b30a7090754\",\n    \"user_id\": \"6b320eeca9ee2b30a7090769\",\n    \"city_id\": 4,\n    \"start_datetime\": \"2027-01-27 09:30:00\",\n    \"end_datetime\": \"2027-01-28 09:30:00\",\n    \"name\": \"Maruti Swift\",\n    \"fuel\": \"Petrol\",\n    \"seats\": \"5\",\n    \"car_type\": \"Hatch Back\",\n    \"transmission\": \"Manual\",\n    \"duration\": \"1 Day\",\n    \"place\": \"Malviya Nagar\",\n    \"image\": \"https://res.cloudinary.com/veekay/image/upload/cars/swift.jpg\",\n    \"vehicle_number\": \"DL1CAB1234\",\n    \"regular_price\": \"120\",\n    \"weekend_price\": \"150\",\n    \"overall_fare\": 2880,\n    \"refundable_deposit\": \"5000\",\n    \"coupon_applied\": \"\",\n    \"coupon_discount_percent\": \"0\",\n    \"net_payable\": 8024\n  }\n}"
+            }
+          ]
+        },
+        {
+          "name": "11. booking (Payment result)",
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "const j = pm.response.json();",
+                  "pm.test(\"HTTP 200 (always)\", () => pm.response.to.have.status(200));",
+                  "pm.test(\"envelope: status is number 0/1, message is string, data present\", () => { pm.expect(j.status).to.be.a(\"number\"); pm.expect([0, 1]).to.include(j.status); pm.expect(j.message).to.be.a(\"string\"); pm.expect(j).to.have.property(\"data\"); });",
+                  "pm.test(\"data is null\", () => pm.expect(j.data).to.equal(null));"
+                ]
+              }
+            }
+          ],
+          "request": {
+            "method": "POST",
+            "header": [
+              {
+                "key": "Content-Type",
+                "value": "application/json",
+                "type": "text"
+              },
+              {
+                "key": "accept",
+                "value": "application/json",
+                "type": "text"
+              },
+              {
+                "key": "platform",
+                "value": "ANDROID",
+                "type": "text"
+              },
+              {
+                "key": "timezone",
+                "value": "5",
+                "type": "text"
+              },
+              {
+                "key": "language",
+                "value": "en",
+                "type": "text"
+              },
+              {
+                "key": "api_key",
+                "value": "1234",
+                "type": "text"
+              }
+            ],
+            "url": {
+              "raw": "{{base_url}}/booking",
+              "host": [
+                "{{base_url}}"
+              ],
+              "path": [
+                "booking"
+              ]
+            },
+            "description": "Payment result. The app calls this after Razorpay finishes.\n\n- **The app's word is never trusted.** The server asks Razorpay for a captured payment with the customer's mobile number, the right amount (payable, or its 10% advance), made after the checkout and not used before.\n- Found: \"Booking confirmed\" (the booking becomes *confirmed*; confirmation SMS/WhatsApp/email go out).\n- Not found yet: status 1, \"Payment received. Your booking will be confirmed shortly\". The server keeps checking every 2 minutes for 6 hours. After that it is marked *unverified* for the team to resolve.\n- The payment must be made with the **same mobile number** the customer logged in with (Razorpay contact).\n- payment_status 0 returns status 0 with \"Payment failed. Please try again\".\n- Calling it again is safe: nothing is counted twice.",
+            "body": {
+              "mode": "raw",
+              "raw": "{\n  \"payment_status\": 1,\n  \"booking_id\": {{booking_id}},\n  \"token\": \"{{token}}\"\n}",
+              "options": {
+                "raw": {
+                  "language": "json"
+                }
+              }
+            }
+          },
+          "response": [
+            {
+              "name": "Payment failed",
+              "originalRequest": {
+                "method": "POST",
+                "header": [
+                  {
+                    "key": "Content-Type",
+                    "value": "application/json",
+                    "type": "text"
+                  },
+                  {
+                    "key": "accept",
+                    "value": "application/json",
+                    "type": "text"
+                  },
+                  {
+                    "key": "platform",
+                    "value": "ANDROID",
+                    "type": "text"
+                  },
+                  {
+                    "key": "timezone",
+                    "value": "5",
+                    "type": "text"
+                  },
+                  {
+                    "key": "language",
+                    "value": "en",
+                    "type": "text"
+                  },
+                  {
+                    "key": "api_key",
+                    "value": "1234",
+                    "type": "text"
+                  }
+                ],
+                "url": {
+                  "raw": "{{base_url}}/booking",
+                  "host": [
+                    "{{base_url}}"
+                  ],
+                  "path": [
+                    "booking"
+                  ]
+                },
+                "body": {
+                  "mode": "raw",
+                  "raw": "{\n  \"payment_status\": 0,\n  \"booking_id\": 3,\n  \"token\": \"<user token>\"\n}",
+                  "options": {
+                    "raw": {
+                      "language": "json"
+                    }
+                  }
+                }
+              },
+              "status": "OK",
+              "code": 200,
+              "_postman_previewlanguage": "json",
+              "header": [
+                {
+                  "key": "Content-Type",
+                  "value": "application/json; charset=utf-8"
+                }
+              ],
+              "cookie": [],
+              "body": "{\n  \"status\": 0,\n  \"message\": \"Payment failed. Please try again\",\n  \"data\": null\n}"
+            },
+            {
+              "name": "Paid, but not visible at Razorpay yet (booking stays pending; confirmed automatically later)",
+              "originalRequest": {
+                "method": "POST",
+                "header": [
+                  {
+                    "key": "Content-Type",
+                    "value": "application/json",
+                    "type": "text"
+                  },
+                  {
+                    "key": "accept",
+                    "value": "application/json",
+                    "type": "text"
+                  },
+                  {
+                    "key": "platform",
+                    "value": "ANDROID",
+                    "type": "text"
+                  },
+                  {
+                    "key": "timezone",
+                    "value": "5",
+                    "type": "text"
+                  },
+                  {
+                    "key": "language",
+                    "value": "en",
+                    "type": "text"
+                  },
+                  {
+                    "key": "api_key",
+                    "value": "1234",
+                    "type": "text"
+                  }
+                ],
+                "url": {
+                  "raw": "{{base_url}}/booking",
+                  "host": [
+                    "{{base_url}}"
+                  ],
+                  "path": [
+                    "booking"
+                  ]
+                },
+                "body": {
+                  "mode": "raw",
+                  "raw": "{\n  \"payment_status\": 1,\n  \"booking_id\": 1,\n  \"token\": \"<user token>\"\n}",
+                  "options": {
+                    "raw": {
+                      "language": "json"
+                    }
+                  }
+                }
+              },
+              "status": "OK",
+              "code": 200,
+              "_postman_previewlanguage": "json",
+              "header": [
+                {
+                  "key": "Content-Type",
+                  "value": "application/json; charset=utf-8"
+                }
+              ],
+              "cookie": [],
+              "body": "{\n  \"status\": 1,\n  \"message\": \"Payment received. Your booking will be confirmed shortly\",\n  \"data\": null\n}"
+            },
+            {
+              "name": "Paid and matched with a captured Razorpay payment",
+              "originalRequest": {
+                "method": "POST",
+                "header": [
+                  {
+                    "key": "Content-Type",
+                    "value": "application/json",
+                    "type": "text"
+                  },
+                  {
+                    "key": "accept",
+                    "value": "application/json",
+                    "type": "text"
+                  },
+                  {
+                    "key": "platform",
+                    "value": "ANDROID",
+                    "type": "text"
+                  },
+                  {
+                    "key": "timezone",
+                    "value": "5",
+                    "type": "text"
+                  },
+                  {
+                    "key": "language",
+                    "value": "en",
+                    "type": "text"
+                  },
+                  {
+                    "key": "api_key",
+                    "value": "1234",
+                    "type": "text"
+                  }
+                ],
+                "url": {
+                  "raw": "{{base_url}}/booking",
+                  "host": [
+                    "{{base_url}}"
+                  ],
+                  "path": [
+                    "booking"
+                  ]
+                },
+                "body": {
+                  "mode": "raw",
+                  "raw": "{\n  \"payment_status\": 1,\n  \"booking_id\": 1,\n  \"token\": \"<user token>\"\n}",
+                  "options": {
+                    "raw": {
+                      "language": "json"
+                    }
+                  }
+                }
+              },
+              "status": "OK",
+              "code": 200,
+              "_postman_previewlanguage": "json",
+              "header": [
+                {
+                  "key": "Content-Type",
+                  "value": "application/json; charset=utf-8"
+                }
+              ],
+              "cookie": [],
+              "body": "{\n  \"status\": 1,\n  \"message\": \"Booking confirmed\",\n  \"data\": null\n}"
+            }
+          ]
+        },
+        {
+          "name": "12. mybookings (Booking history)",
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "const j = pm.response.json();",
+                  "pm.test(\"HTTP 200 (always)\", () => pm.response.to.have.status(200));",
+                  "pm.test(\"envelope: status is number 0/1, message is string, data present\", () => { pm.expect(j.status).to.be.a(\"number\"); pm.expect([0, 1]).to.include(j.status); pm.expect(j.message).to.be.a(\"string\"); pm.expect(j).to.have.property(\"data\"); });",
+                  "pm.test(\"array\", () => pm.expect(j.data).to.be.an(\"array\"));",
+                  "if (j.data.length) pm.test(\"history item\", () => { const b = j.data[0]; pm.expect(b.booking_id).to.be.a(\"string\"); pm.expect(b.booking_from).to.match(/^\\d{4}-\\d\\d-\\d\\d \\d\\d:\\d\\d:\\d\\d$/); pm.expect(b.net_paid).to.match(/^\\d+$/); });"
+                ]
+              }
+            }
+          ],
+          "request": {
+            "method": "POST",
+            "header": [
+              {
+                "key": "Content-Type",
+                "value": "application/json",
+                "type": "text"
+              },
+              {
+                "key": "accept",
+                "value": "application/json",
+                "type": "text"
+              },
+              {
+                "key": "platform",
+                "value": "ANDROID",
+                "type": "text"
+              },
+              {
+                "key": "timezone",
+                "value": "5",
+                "type": "text"
+              },
+              {
+                "key": "language",
+                "value": "en",
+                "type": "text"
+              },
+              {
+                "key": "api_key",
+                "value": "1234",
+                "type": "text"
+              }
+            ],
+            "url": {
+              "raw": "{{base_url}}/mybookings",
+              "host": [
+                "{{base_url}}"
+              ],
+              "path": [
+                "mybookings"
+              ]
+            },
+            "description": "Booking history. All bookings of this customer, newest first (website bookings with the same mobile are included).\n\n- All fields are strings. booking_from / booking_to are YYYY-MM-DD HH:MM:SS; net_paid and refund are numeric strings.\n- refund is the refundable security deposit. net_paid is the amount paid so far. payment_status is \"1\" once something is paid.\n- Maximum 100 bookings. [] when there are none.",
+            "body": {
+              "mode": "raw",
+              "raw": "{\n  \"token\": \"{{token}}\"\n}",
+              "options": {
+                "raw": {
+                  "language": "json"
+                }
+              }
+            }
+          },
+          "response": [
+            {
+              "name": "Booking history",
+              "originalRequest": {
+                "method": "POST",
+                "header": [
+                  {
+                    "key": "Content-Type",
+                    "value": "application/json",
+                    "type": "text"
+                  },
+                  {
+                    "key": "accept",
+                    "value": "application/json",
+                    "type": "text"
+                  },
+                  {
+                    "key": "platform",
+                    "value": "ANDROID",
+                    "type": "text"
+                  },
+                  {
+                    "key": "timezone",
+                    "value": "5",
+                    "type": "text"
+                  },
+                  {
+                    "key": "language",
+                    "value": "en",
+                    "type": "text"
+                  },
+                  {
+                    "key": "api_key",
+                    "value": "1234",
+                    "type": "text"
+                  }
+                ],
+                "url": {
+                  "raw": "{{base_url}}/mybookings",
+                  "host": [
+                    "{{base_url}}"
+                  ],
+                  "path": [
+                    "mybookings"
+                  ]
+                },
+                "body": {
+                  "mode": "raw",
+                  "raw": "{\n  \"token\": \"<user token>\"\n}",
+                  "options": {
+                    "raw": {
+                      "language": "json"
+                    }
+                  }
+                }
+              },
+              "status": "OK",
+              "code": 200,
+              "_postman_previewlanguage": "json",
+              "header": [
+                {
+                  "key": "Content-Type",
+                  "value": "application/json; charset=utf-8"
+                }
+              ],
+              "cookie": [],
+              "body": "{\n  \"status\": 1,\n  \"message\": \"ok\",\n  \"data\": [\n    {\n      \"booking_id\": \"1\",\n      \"car_id\": \"6b320eeba9ee2b30a7090754\",\n      \"car_name\": \"Maruti Swift\",\n      \"fuel\": \"Petrol\",\n      \"seats\": \"5\",\n      \"car_type\": \"Hatch Back\",\n      \"transmission\": \"Manual\",\n      \"car_image\": \"https://res.cloudinary.com/veekay/image/upload/cars/swift.jpg\",\n      \"place\": \"Malviya Nagar\",\n      \"booking_from\": \"2027-01-02 09:30:00\",\n      \"booking_to\": \"2027-01-04 18:30:00\",\n      \"final_car_price\": \"8550\",\n      \"refund\": \"5000\",\n      \"net_paid\": \"12901\",\n      \"home_delivery\": \"1\",\n      \"home_delivery_charges\": \"500\",\n      \"payment_status\": \"1\"\n    }\n  ]\n}"
+            },
+            {
+              "name": "No bookings -> []",
+              "originalRequest": {
+                "method": "POST",
+                "header": [
+                  {
+                    "key": "Content-Type",
+                    "value": "application/json",
+                    "type": "text"
+                  },
+                  {
+                    "key": "accept",
+                    "value": "application/json",
+                    "type": "text"
+                  },
+                  {
+                    "key": "platform",
+                    "value": "ANDROID",
+                    "type": "text"
+                  },
+                  {
+                    "key": "timezone",
+                    "value": "5",
+                    "type": "text"
+                  },
+                  {
+                    "key": "language",
+                    "value": "en",
+                    "type": "text"
+                  },
+                  {
+                    "key": "api_key",
+                    "value": "1234",
+                    "type": "text"
+                  }
+                ],
+                "url": {
+                  "raw": "{{base_url}}/mybookings",
+                  "host": [
+                    "{{base_url}}"
+                  ],
+                  "path": [
+                    "mybookings"
+                  ]
+                },
+                "body": {
+                  "mode": "raw",
+                  "raw": "{\n  \"token\": \"<user token>\"\n}",
+                  "options": {
+                    "raw": {
+                      "language": "json"
+                    }
+                  }
+                }
+              },
+              "status": "OK",
+              "code": 200,
+              "_postman_previewlanguage": "json",
+              "header": [
+                {
+                  "key": "Content-Type",
+                  "value": "application/json; charset=utf-8"
+                }
+              ],
+              "cookie": [],
+              "body": "{\n  \"status\": 1,\n  \"message\": \"ok\",\n  \"data\": []\n}"
+            }
+          ]
+        },
+        {
+          "name": "13. cancelbooking (Cancel a booking)",
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "const j = pm.response.json();",
+                  "pm.test(\"HTTP 200 (always)\", () => pm.response.to.have.status(200));",
+                  "pm.test(\"envelope: status is number 0/1, message is string, data present\", () => { pm.expect(j.status).to.be.a(\"number\"); pm.expect([0, 1]).to.include(j.status); pm.expect(j.message).to.be.a(\"string\"); pm.expect(j).to.have.property(\"data\"); });",
+                  "pm.test(\"data is null\", () => pm.expect(j.data).to.equal(null));"
+                ]
+              }
+            }
+          ],
+          "request": {
+            "method": "POST",
+            "header": [
+              {
+                "key": "Content-Type",
+                "value": "application/json",
+                "type": "text"
+              },
+              {
+                "key": "accept",
+                "value": "application/json",
+                "type": "text"
+              },
+              {
+                "key": "platform",
+                "value": "ANDROID",
+                "type": "text"
+              },
+              {
+                "key": "timezone",
+                "value": "5",
+                "type": "text"
+              },
+              {
+                "key": "language",
+                "value": "en",
+                "type": "text"
+              },
+              {
+                "key": "api_key",
+                "value": "1234",
+                "type": "text"
+              }
+            ],
+            "url": {
+              "raw": "{{base_url}}/cancelbooking",
+              "host": [
+                "{{base_url}}"
+              ],
+              "path": [
+                "cancelbooking"
+              ]
+            },
+            "description": "Cancel a booking. Cancels the customer's own booking.\n\n- Refund rule (same as the website): more than 24 hours before pickup = full amount paid; 12 to 24 hours = 50%; under 12 hours = none. The amount is recorded for the team to refund.\n- Not allowed: already completed/cancelled, or in progress (\"This booking is already in progress. Please contact support to cancel\").\n- Only the customer who owns the booking can cancel it.",
+            "body": {
+              "mode": "raw",
+              "raw": "{\n  \"booking_id\": \"{{booking_id}}\",\n  \"token\": \"{{token}}\"\n}",
+              "options": {
+                "raw": {
+                  "language": "json"
+                }
+              }
+            }
+          },
+          "response": [
+            {
+              "name": "Booking cancelled",
+              "originalRequest": {
+                "method": "POST",
+                "header": [
+                  {
+                    "key": "Content-Type",
+                    "value": "application/json",
+                    "type": "text"
+                  },
+                  {
+                    "key": "accept",
+                    "value": "application/json",
+                    "type": "text"
+                  },
+                  {
+                    "key": "platform",
+                    "value": "ANDROID",
+                    "type": "text"
+                  },
+                  {
+                    "key": "timezone",
+                    "value": "5",
+                    "type": "text"
+                  },
+                  {
+                    "key": "language",
+                    "value": "en",
+                    "type": "text"
+                  },
+                  {
+                    "key": "api_key",
+                    "value": "1234",
+                    "type": "text"
+                  }
+                ],
+                "url": {
+                  "raw": "{{base_url}}/cancelbooking",
+                  "host": [
+                    "{{base_url}}"
+                  ],
+                  "path": [
+                    "cancelbooking"
+                  ]
+                },
+                "body": {
+                  "mode": "raw",
+                  "raw": "{\n  \"booking_id\": \"1\",\n  \"token\": \"<user token>\"\n}",
+                  "options": {
+                    "raw": {
+                      "language": "json"
+                    }
+                  }
+                }
+              },
+              "status": "OK",
+              "code": 200,
+              "_postman_previewlanguage": "json",
+              "header": [
+                {
+                  "key": "Content-Type",
+                  "value": "application/json; charset=utf-8"
+                }
+              ],
+              "cookie": [],
+              "body": "{\n  \"status\": 1,\n  \"message\": \"Booking cancelled\",\n  \"data\": null\n}"
+            },
+            {
+              "name": "Already cancelled",
+              "originalRequest": {
+                "method": "POST",
+                "header": [
+                  {
+                    "key": "Content-Type",
+                    "value": "application/json",
+                    "type": "text"
+                  },
+                  {
+                    "key": "accept",
+                    "value": "application/json",
+                    "type": "text"
+                  },
+                  {
+                    "key": "platform",
+                    "value": "ANDROID",
+                    "type": "text"
+                  },
+                  {
+                    "key": "timezone",
+                    "value": "5",
+                    "type": "text"
+                  },
+                  {
+                    "key": "language",
+                    "value": "en",
+                    "type": "text"
+                  },
+                  {
+                    "key": "api_key",
+                    "value": "1234",
+                    "type": "text"
+                  }
+                ],
+                "url": {
+                  "raw": "{{base_url}}/cancelbooking",
+                  "host": [
+                    "{{base_url}}"
+                  ],
+                  "path": [
+                    "cancelbooking"
+                  ]
+                },
+                "body": {
+                  "mode": "raw",
+                  "raw": "{\n  \"booking_id\": \"1\",\n  \"token\": \"<user token>\"\n}",
+                  "options": {
+                    "raw": {
+                      "language": "json"
+                    }
+                  }
+                }
+              },
+              "status": "OK",
+              "code": 200,
+              "_postman_previewlanguage": "json",
+              "header": [
+                {
+                  "key": "Content-Type",
+                  "value": "application/json; charset=utf-8"
+                }
+              ],
+              "cookie": [],
+              "body": "{\n  \"status\": 0,\n  \"message\": \"Booking cannot be cancelled\",\n  \"data\": null\n}"
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "name": "Other",
+      "item": [
+        {
+          "name": "14. navigationevent (Analytics event)",
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "const j = pm.response.json();",
+                  "pm.test(\"HTTP 200 (always)\", () => pm.response.to.have.status(200));",
+                  "pm.test(\"envelope: status is number 0/1, message is string, data present\", () => { pm.expect(j.status).to.be.a(\"number\"); pm.expect([0, 1]).to.include(j.status); pm.expect(j.message).to.be.a(\"string\"); pm.expect(j).to.have.property(\"data\"); });"
+                ]
+              }
+            }
+          ],
+          "request": {
+            "method": "POST",
+            "header": [
+              {
+                "key": "Content-Type",
+                "value": "application/json",
+                "type": "text"
+              },
+              {
+                "key": "accept",
+                "value": "application/json",
+                "type": "text"
+              },
+              {
+                "key": "platform",
+                "value": "ANDROID",
+                "type": "text"
+              },
+              {
+                "key": "timezone",
+                "value": "5",
+                "type": "text"
+              },
+              {
+                "key": "language",
+                "value": "en",
+                "type": "text"
+              },
+              {
+                "key": "api_key",
+                "value": "1234",
+                "type": "text"
+              }
+            ],
+            "url": {
+              "raw": "{{base_url}}/navigationevent",
+              "host": [
+                "{{base_url}}"
+              ],
+              "path": [
+                "navigationevent"
+              ]
+            },
+            "description": "Analytics event. The app reports which screen the customer is on. Always answered with `status 1`.\n\n- Nothing is stored.",
+            "body": {
+              "mode": "raw",
+              "raw": "{\n  \"last_event\": \"searchPage\",\n  \"token\": \"{{token}}\"\n}",
+              "options": {
+                "raw": {
+                  "language": "json"
+                }
+              }
+            }
+          },
+          "response": [
+            {
+              "name": "Analytics event",
+              "originalRequest": {
+                "method": "POST",
+                "header": [
+                  {
+                    "key": "Content-Type",
+                    "value": "application/json",
+                    "type": "text"
+                  },
+                  {
+                    "key": "accept",
+                    "value": "application/json",
+                    "type": "text"
+                  },
+                  {
+                    "key": "platform",
+                    "value": "ANDROID",
+                    "type": "text"
+                  },
+                  {
+                    "key": "timezone",
+                    "value": "5",
+                    "type": "text"
+                  },
+                  {
+                    "key": "language",
+                    "value": "en",
+                    "type": "text"
+                  },
+                  {
+                    "key": "api_key",
+                    "value": "1234",
+                    "type": "text"
+                  }
+                ],
+                "url": {
+                  "raw": "{{base_url}}/navigationevent",
+                  "host": [
+                    "{{base_url}}"
+                  ],
+                  "path": [
+                    "navigationevent"
+                  ]
+                },
+                "body": {
+                  "mode": "raw",
+                  "raw": "{\n  \"last_event\": \"searchPage\",\n  \"token\": \"<user token>\"\n}",
+                  "options": {
+                    "raw": {
+                      "language": "json"
+                    }
+                  }
+                }
+              },
+              "status": "OK",
+              "code": 200,
+              "_postman_previewlanguage": "json",
+              "header": [
+                {
+                  "key": "Content-Type",
+                  "value": "application/json; charset=utf-8"
+                }
+              ],
+              "cookie": [],
+              "body": "{\n  \"status\": 1,\n  \"message\": \"ok\",\n  \"data\": null\n}"
+            }
+          ]
+        },
+        {
+          "name": "15. contactsync (Phone book sync)",
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "const j = pm.response.json();",
+                  "pm.test(\"HTTP 200 (always)\", () => pm.response.to.have.status(200));",
+                  "pm.test(\"envelope: status is number 0/1, message is string, data present\", () => { pm.expect(j.status).to.be.a(\"number\"); pm.expect([0, 1]).to.include(j.status); pm.expect(j.message).to.be.a(\"string\"); pm.expect(j).to.have.property(\"data\"); });"
+                ]
+              }
+            }
+          ],
+          "request": {
+            "method": "POST",
+            "header": [
+              {
+                "key": "Content-Type",
+                "value": "application/json",
+                "type": "text"
+              },
+              {
+                "key": "accept",
+                "value": "application/json",
+                "type": "text"
+              },
+              {
+                "key": "platform",
+                "value": "ANDROID",
+                "type": "text"
+              },
+              {
+                "key": "timezone",
+                "value": "5",
+                "type": "text"
+              },
+              {
+                "key": "language",
+                "value": "en",
+                "type": "text"
+              },
+              {
+                "key": "api_key",
+                "value": "1234",
+                "type": "text"
+              }
+            ],
+            "url": {
+              "raw": "{{base_url}}/contactsync",
+              "host": [
+                "{{base_url}}"
+              ],
+              "path": [
+                "contactsync"
+              ]
+            },
+            "description": "Phone book sync. The app uploads the customer's phone book as text.\n\n- **Nothing is stored.** The call is acknowledged only. Keeping customers' contacts needs their explicit consent and a legal basis (and Play Store policy), so this is a deliberate choice.",
+            "body": {
+              "mode": "raw",
+              "raw": "{\n  \"token\": \"{{token}}\",\n  \"contact_no\": \"{Rahul: [+91 98765 43210], Mom: [98290 00000]}\"\n}",
+              "options": {
+                "raw": {
+                  "language": "json"
+                }
+              }
+            }
+          },
+          "response": [
+            {
+              "name": "Phone book (acknowledged, NOT stored)",
+              "originalRequest": {
+                "method": "POST",
+                "header": [
+                  {
+                    "key": "Content-Type",
+                    "value": "application/json",
+                    "type": "text"
+                  },
+                  {
+                    "key": "accept",
+                    "value": "application/json",
+                    "type": "text"
+                  },
+                  {
+                    "key": "platform",
+                    "value": "ANDROID",
+                    "type": "text"
+                  },
+                  {
+                    "key": "timezone",
+                    "value": "5",
+                    "type": "text"
+                  },
+                  {
+                    "key": "language",
+                    "value": "en",
+                    "type": "text"
+                  },
+                  {
+                    "key": "api_key",
+                    "value": "1234",
+                    "type": "text"
+                  }
+                ],
+                "url": {
+                  "raw": "{{base_url}}/contactsync",
+                  "host": [
+                    "{{base_url}}"
+                  ],
+                  "path": [
+                    "contactsync"
+                  ]
+                },
+                "body": {
+                  "mode": "raw",
+                  "raw": "{\n  \"token\": \"<user token>\",\n  \"contact_no\": \"{Rahul: [+91 98765 43210], Mom: [98290 00000]}\"\n}",
+                  "options": {
+                    "raw": {
+                      "language": "json"
+                    }
+                  }
+                }
+              },
+              "status": "OK",
+              "code": 200,
+              "_postman_previewlanguage": "json",
+              "header": [
+                {
+                  "key": "Content-Type",
+                  "value": "application/json; charset=utf-8"
+                }
+              ],
+              "cookie": [],
+              "body": "{\n  \"status\": 1,\n  \"message\": \"ok\",\n  \"data\": null\n}"
+            }
+          ]
+        }
+      ]
+    }
+  ]
+}
