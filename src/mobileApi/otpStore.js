@@ -10,10 +10,6 @@ const memGet = (key) => {
   return e.value;
 };
 
-// Redis is used only while its connection is actually ready. The server keeps a Redis
-// client object even after the socket drops ("Socket closed unexpectedly"), and calling
-// it then throws, which would break login. So: use Redis when ready, and on any Redis
-// error fall back to the in-process Map for that call.
 const redisReady = () => {
   const r = getRedis();
   return r && (r.isReady === undefined || r.isReady) ? r : null;
