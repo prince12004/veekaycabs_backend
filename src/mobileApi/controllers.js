@@ -188,7 +188,7 @@ const uploaddoc = async (req, res) => {
     // Upload everything first; only then write (all or nothing).
     const urls = {};
     for (const [key] of sent) {
-      const up = await uploader.uploadDataUri(b[key], `docs/${user._id}`);
+      const up = await uploader.uploadDataUri(b[key], `kyc/${user._id}`);
       if (up.error) return fail(res, up.error, null);
       urls[key] = up.url;
     }

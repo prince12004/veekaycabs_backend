@@ -42,7 +42,7 @@ const uploadDataUri = async (value, folder) => {
   if (!isConfigured()) return { error: 'File upload is not available right now' };
   try {
     const result = await cloudinary.uploader.upload(`data:${type.mime};base64,${buf.toString('base64')}`, {
-      folder: `veekay/mobile/${folder}`,
+      folder: `veekaycabs/${folder}`, // same root as the website uploads (veekaycabs/kyc, veekaycabs/profile)
       resource_type: type.kind === 'raw' ? 'raw' : type.kind === 'pdf' ? 'image' : 'image',
       use_filename: false,
     });
