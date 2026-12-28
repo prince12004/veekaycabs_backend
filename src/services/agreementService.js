@@ -193,9 +193,11 @@ const renderPdf = (agreement, signature) => new Promise((resolve, reject) => {
   doc.font('Helvetica').fontSize(7.8).fillColor(C.grey).text('On behalf of Veekay Cabs', M + 12, sy + 103, { width: bw - 24 });
   if (COMPANY_SIGN) doc.image(COMPANY_SIGN, M + 14, sy + 24, { fit: [bw - 28, 56], align: 'center', valign: 'center' });
   else {
-    doc.roundedRect(M + 14, sy + 26, bw - 28, 50, 6).lineWidth(0.8).fillAndStroke(C.softOrange, '#FDBA8C');
-    doc.font('Helvetica-Bold').fontSize(8).fillColor(C.orange).text('ISSUED ELECTRONICALLY', M + 14, sy + 36, { width: bw - 28, align: 'center', characterSpacing: 0.6 });
-    doc.font('Helvetica-Bold').fontSize(14).fillColor(C.dark).text(s.company.name, M + 20, sy + 51, { width: bw - 40, align: 'center', lineBreak: false, ellipsis: true });
+    // Digital signature seal: who signed, when, and the agreement it belongs to.
+    doc.roundedRect(M + 14, sy + 22, bw - 28, 58, 6).lineWidth(0.8).fillAndStroke(C.softOrange, '#FDBA8C');
+    doc.font('Helvetica-Bold').fontSize(7.5).fillColor(C.orange).text('DIGITALLY SIGNED BY', M + 14, sy + 29, { width: bw - 28, align: 'center', characterSpacing: 0.8 });
+    doc.font('Helvetica-Bold').fontSize(14).fillColor(C.dark).text(s.company.name, M + 20, sy + 41, { width: bw - 40, align: 'center', lineBreak: false, ellipsis: true });
+    if (agreement.createdAt) doc.font('Helvetica').fontSize(7.5).fillColor(C.grey).text(`${ist(agreement.createdAt)} (IST)  ·  ${agreement.agreementNo}`, M + 18, sy + 62, { width: bw - 36, align: 'center', lineBreak: false, ellipsis: true });
   }
   const cx = M + bw + gap;
   if (signature && signature.image) doc.image(signature.image, cx + 14, sy + 24, { fit: [bw - 28, 56], align: 'center', valign: 'center' });
