@@ -3,6 +3,7 @@ const cloudinary = require('cloudinary').v2;
 const { CloudinaryStorage } = require('multer-storage-cloudinary');
 const path = require('path');
 const { v4: uuidv4 } = require('uuid');
+const { imageTransformation } = require('../services/imageCompression');
 
 cloudinary.config({
   cloud_name: process.env.CLOUDINARY_CLOUD_NAME,
@@ -44,6 +45,8 @@ const uploadToCloudinary = (folder) =>
           public_id: isPdf ? `${uuidv4()}.pdf` : uuidv4(),
           resource_type: isVideo ? 'video' : isPdf ? 'raw' : 'image',
           allowed_formats: isVideo ? ALLOWED_VIDEO_FORMATS : ALLOWED_IMAGE_FORMATS,
+          // Photos are shrunk before they are stored; PDFs and videos are left alone.
+          ...(isVideo || isPdf ? {} : { transformation: imageTransformation(folder) }),
         };
       },
     }),

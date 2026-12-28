@@ -1,4 +1,5 @@
 const cloudinary = require('cloudinary').v2;
+const { imageTransformation } = require('../services/imageCompression');
 
 const MAX_BYTES = 10 * 1024 * 1024;
 
@@ -45,6 +46,8 @@ const uploadDataUri = async (value, folder) => {
       folder: `veekaycabs/${folder}`, // same root as the website uploads (veekaycabs/kyc, veekaycabs/profile)
       resource_type: type.kind === 'raw' ? 'raw' : type.kind === 'pdf' ? 'image' : 'image',
       use_filename: false,
+      // Photos are shrunk before they are stored; PDFs and DOCX are left alone.
+      ...(type.kind === 'image' ? { transformation: imageTransformation(folder) } : {}),
     });
     return { url: result.secure_url };
   } catch (e) {
