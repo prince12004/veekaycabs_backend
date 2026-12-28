@@ -98,7 +98,7 @@ const renderPdf = (agreement, signature) => new Promise((resolve, reject) => {
   const chipW = 74; const chipX = PW - M - chipW;
   doc.roundedRect(chipX, 74, chipW, 16, 8).fill(signed ? C.greenSoft : C.amberSoft);
   doc.roundedRect(chipX, 74, chipW, 16, 8).lineWidth(0.6).stroke(signed ? C.greenLine : C.amberLine);
-  doc.font('Helvetica-Bold').fontSize(8).fillColor(signed ? C.green : C.amber).text(signed ? 'SIGNED' : 'DRAFT', chipX, 79, { width: chipW, align: 'center', characterSpacing: 0.8 });
+  doc.font('Helvetica-Bold').fontSize(8).fillColor(signed ? C.green : C.amber).text(signed ? (signature.image ? 'SIGNED' : 'APPROVED') : 'DRAFT', chipX, 79, { width: chipW, align: 'center', characterSpacing: 0.8 });
   doc.moveTo(M, 100).lineTo(M + W, 100).lineWidth(0.8).strokeColor(C.line).stroke();
   doc.y = 114;
 
@@ -187,10 +187,15 @@ const renderPdf = (agreement, signature) => new Promise((resolve, reject) => {
   doc.font('Helvetica-Bold').fontSize(9).fillColor(C.dark).text(s.company.representative, M + 12, sy + 90, { width: bw - 24 });
   doc.font('Helvetica').fontSize(7.8).fillColor(C.grey).text('On behalf of Veekay Cabs', M + 12, sy + 103, { width: bw - 24 });
   const cx = M + bw + gap;
-  if (signature) doc.image(signature.image, cx + 14, sy + 24, { fit: [bw - 28, 56], align: 'center', valign: 'center' });
-  else doc.font('Helvetica-Oblique').fontSize(8.5).fillColor('#94A3B8').text('Awaiting customer signature', cx + 12, sy + 46, { width: bw - 24, align: 'center' });
+  if (signature && signature.image) doc.image(signature.image, cx + 14, sy + 24, { fit: [bw - 28, 56], align: 'center', valign: 'center' });
+  else if (signature) {
+    // Approved online: no drawn signature, so show an approval stamp instead.
+    doc.roundedRect(cx + 14, sy + 26, bw - 28, 50, 6).lineWidth(0.8).fillAndStroke(C.greenSoft, C.greenLine);
+    doc.font('Helvetica-Bold').fontSize(8).fillColor(C.green).text('APPROVED ONLINE  ·  OTP VERIFIED', cx + 14, sy + 36, { width: bw - 28, align: 'center', characterSpacing: 0.6 });
+    doc.font('Helvetica-Bold').fontSize(14).fillColor(C.dark).text(s.customer.name, cx + 20, sy + 51, { width: bw - 40, align: 'center', lineBreak: false, ellipsis: true });
+  } else doc.font('Helvetica-Oblique').fontSize(8.5).fillColor('#94A3B8').text('Awaiting customer signature', cx + 12, sy + 46, { width: bw - 24, align: 'center' });
   doc.font('Helvetica-Bold').fontSize(9).fillColor(C.dark).text(s.customer.name, cx + 12, sy + 90, { width: bw - 24 });
-  doc.font('Helvetica').fontSize(7.8).fillColor(C.grey).text(signature ? `Signed electronically on ${ist(signature.signedAt)} (IST)` : 'Customer', cx + 12, sy + 103, { width: bw - 24 });
+  doc.font('Helvetica').fontSize(7.8).fillColor(C.grey).text(signature ? `${signature.image ? 'Signed' : 'Approved'} electronically on ${ist(signature.signedAt)} (IST)` : 'Customer', cx + 12, sy + 103, { width: bw - 24 });
   doc.y = sy + bh2 + 12;
 
   // ── Verification strip ─────────────────────────────────────────────────────
@@ -204,8 +209,8 @@ const renderPdf = (agreement, signature) => new Promise((resolve, reject) => {
     doc.y = y + bhh + 8;
   };
   if (signature) {
-    strip(C.greenSoft, C.greenLine, C.green, 'Electronically signed and verified',
-      `Signed by ${s.customer.name} on ${ist(signature.signedAt)} (IST)${signature.otpVerified ? ' after one-time password verification of the registered mobile number' : ' (mobile verification not available for this customer; reason recorded)'}. ` +
+    strip(C.greenSoft, C.greenLine, C.green, signature.image ? 'Electronically signed and verified' : 'Electronically approved and verified',
+      `${signature.image ? 'Signed' : 'Approved online'} by ${s.customer.name} on ${ist(signature.signedAt)} (IST)${signature.otpVerified ? ' after one-time password verification of the registered mobile number' : ' (mobile verification not available for this customer; reason recorded)'}. ` +
       `Signing IP: ${signature.ip || 'n/a'}. Customer's confirmation: "${CONSENT_TEXT}"`);
   } else {
     strip(C.amberSoft, C.amberLine, C.amber, 'Draft: not yet signed',
@@ -238,13 +243,20 @@ const sha256 = (buf) => crypto.createHash('sha256').update(buf).digest('hex');
 
 // Rebuilds the snapshot from the live booking + documents. Used until the customer signs,
 // so the agreement they review and sign always shows the current rent, payments and IDs.
-const refreshSnapshot = async (agreement) => {
+const computeSnapshot = async (agreement) => {
   const booking = await Booking.findById(agreement.bookingId).populate('userId', 'name mobile email address').populate('carId', 'name registrationNo');
-  if (!booking) return;
+  if (!booking) return null;
   const docs = await UserDocument.findOne({ userId: booking.userId?._id });
-  agreement.snapshot = buildSnapshot(booking, docs);
+  return buildSnapshot(booking, docs);
+};
+const refreshSnapshot = async (agreement) => {
+  const fresh = await computeSnapshot(agreement);
+  if (!fresh) return;
+  agreement.snapshot = fresh;
   agreement.markModified('snapshot');
 };
+// The parts of a snapshot the customer actually agrees to.
+const agreedPart = (snap) => JSON.stringify({ c: snap?.customer, i: snap?.ids, b: snap?.booking, h: snap?.charges });
 
 // Creates the agreement for an eligible booking (or returns the existing one).
 const ensureAgreement = async (bookingId) => {
@@ -270,4 +282,4 @@ const ensureAgreement = async (bookingId) => {
   return { applicable: true, booking, agreement, docs };
 };
 
-module.exports = { ensureAgreement, refreshSnapshot, renderPdf, sha256, missingDocuments, isApplicable, startDate, CONSENT_TEXT, VERSION };
+module.exports = { ensureAgreement, refreshSnapshot, computeSnapshot, agreedPart, renderPdf, sha256, missingDocuments, isApplicable, startDate, CONSENT_TEXT, VERSION };

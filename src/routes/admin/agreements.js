@@ -15,6 +15,7 @@ router.post('/:id/otp', canEdit, c.sendOtp);
 router.post('/:id/sign', canEdit, c.sign);
 router.post('/:id/email', canEdit, c.email);
 router.post('/:id/share-link', canEdit, c.shareLink);
+router.post('/:id/approval-link', canEdit, c.sendForApproval);
 
 router.get('/customer', canEdit, c.lookupCustomer);
 router.post('/customer', canEdit, c.ensureCustomer);

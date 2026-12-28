@@ -5,11 +5,13 @@ const RentalAgreement = require('../../models/RentalAgreement');
 const { getFileUrl } = require('../../middleware/upload');
 const { sendOtpSms } = require('../../services/sms');
 const { sendEmail } = require('../../services/email');
+const { sendTemplateMessage } = require('../../services/whatsapp');
 const { ensureAgreement, refreshSnapshot, renderPdf, sha256, missingDocuments, CONSENT_TEXT } = require('../../services/agreementService');
 
 const hashOf = (value) => crypto.createHash('sha256').update(String(value)).digest('hex');
 const realMobile = (m) => /^[6-9]\d{9}$/.test(String(m || ''));
-const who = (req) => ({ by: req.admin?.name || req.admin?.email || 'admin', adminId: req.admin?._id, ip: req.ip });
+// `req.actor` is set by the public customer endpoints so the audit log says who really acted.
+const who = (req) => req.actor || ({ by: req.admin?.name || req.admin?.email || 'admin', adminId: req.admin?._id, ip: req.ip });
 const mask = (m) => (m ? `${String(m).slice(0, 2)}XXXXXX${String(m).slice(-2)}` : '');
 
 const docView = (d) => ({
@@ -27,8 +29,9 @@ const summary = (agreement, docs, booking) => ({
   signing: agreement.signing ? {
     signedAt: agreement.signing.signedAt, signerName: agreement.signing.signerName,
     otpVerifiedAt: agreement.signing.otpVerifiedAt, otpSkippedReason: agreement.signing.otpSkippedReason,
-    collectedBy: agreement.signing.collectedBy,
+    collectedBy: agreement.signing.collectedBy, method: agreement.signing.method,
   } : null,
+  awaitingApproval: agreement.status === 'sent',
   pdfHash: agreement.pdfHash || null,
   sent: agreement.sent || {},
   audit: (agreement.audit || []).map((a) => ({ at: a.at, action: a.action, by: a.by, meta: a.meta })),
@@ -79,7 +82,7 @@ const sendOtp = async (req, res) => {
   try {
     const agreement = await RentalAgreement.findById(req.params.id).select('+otp').populate({ path: 'userId', select: 'mobile' });
     if (!agreement) return res.status(404).json({ success: false, message: 'Agreement not found' });
-    if (agreement.status !== 'generated') return res.status(400).json({ success: false, message: agreement.status === 'pending' ? 'Customer documents are still missing' : 'This agreement is already signed' });
+    if (!['generated', 'sent'].includes(agreement.status)) return res.status(400).json({ success: false, message: agreement.status === 'pending' ? 'Customer documents are still missing' : 'This agreement is already signed' });
     const mobile = agreement.userId?.mobile;
     if (!realMobile(mobile)) return res.status(400).json({ success: false, message: 'This customer has no valid mobile number for an OTP' });
     if (agreement.otp?.sentAt && Date.now() - agreement.otp.sentAt < 45 * 1000) {
@@ -107,7 +110,7 @@ const sign = async (req, res) => {
     const agreement = await RentalAgreement.findById(req.params.id).select('+otp +signatureImage +finalPdf').populate({ path: 'userId', select: 'mobile name email' });
     if (!agreement) return res.status(404).json({ success: false, message: 'Agreement not found' });
     if (agreement.status === 'signed' || agreement.status === 'completed') return res.status(400).json({ success: false, message: 'This agreement is already signed' });
-    if (agreement.status !== 'generated') return res.status(400).json({ success: false, message: 'Customer documents are still missing' });
+    if (!['generated', 'sent'].includes(agreement.status)) return res.status(400).json({ success: false, message: 'Customer documents are still missing' });
     const docs = await UserDocument.findOne({ userId: agreement.userId._id });
     if (missingDocuments(docs).length) return res.status(400).json({ success: false, message: `Missing documents: ${missingDocuments(docs).join(', ')}` });
     if (consent !== true) return res.status(400).json({ success: false, message: 'The customer must tick the agreement confirmation' });
@@ -224,6 +227,47 @@ const shareLink = async (req, res) => {
   }
 };
 
+// POST /api/admin/agreements/:id/approval-link — gives the customer a page to review and approve online
+const APPROVAL_DAYS = 7;
+const sendForApproval = async (req, res) => {
+  try {
+    const agreement = await RentalAgreement.findById(req.params.id).select('+approvalTokens').populate({ path: 'userId', select: 'name mobile' });
+    if (!agreement) return res.status(404).json({ success: false, message: 'Agreement not found' });
+    const docs = await UserDocument.findOne({ userId: agreement.userId._id });
+    if (['signed', 'completed'].includes(agreement.status)) return res.status(400).json({ success: false, message: 'This agreement is already signed' });
+    if (missingDocuments(docs).length) return res.status(400).json({ success: false, message: `Customer documents are still missing: ${missingDocuments(docs).join(', ')}` });
+    // Documents may have arrived since the draft was made.
+    if (agreement.status === 'pending') agreement.audit.push({ action: 'documents_complete', by: 'system' });
+    const mobile = agreement.userId?.mobile;
+    if (!realMobile(mobile)) return res.status(400).json({ success: false, message: 'This customer has no valid mobile number for the OTP check. Collect the signature at handover instead.' });
+
+    // What the customer will read is frozen now; approval is refused if the booking changes afterwards.
+    await refreshSnapshot(agreement);
+    const token = crypto.randomBytes(32).toString('hex');
+    const live = (agreement.approvalTokens || []).filter((t) => !t.revoked && !t.usedAt).map((t) => { t.revoked = true; return t; });
+    agreement.approvalTokens = [...(agreement.approvalTokens || []).filter((t) => t.usedAt), ...live, { hash: hashOf(token), expiresAt: new Date(Date.now() + APPROVAL_DAYS * 24 * 60 * 60 * 1000) }];
+    agreement.status = 'sent';
+    agreement.set('sent.approvalLinkAt', new Date());
+    agreement.set('sent.approvalLinkBy', who(req).by);
+    agreement.audit.push({ action: 'approval_link_sent', ...who(req), meta: { to: mask(mobile) } });
+    await agreement.save();
+
+    const url = `${(process.env.FRONTEND_URL || 'http://localhost:3000').replace(/\/$/, '')}/agreement/${token}`;
+    const s = agreement.snapshot;
+    const message = `Hello ${s.customer.name || ''}, please review and approve your Veekay Cabs rental agreement (${s.booking.bookingId}, ${s.booking.car}). Open this link, check the details and tap "Approve": ${url}`;
+    // If a WhatsApp template is set up (AiSensy), send it automatically; otherwise staff send the message themselves.
+    let autoSent = false;
+    if (process.env.AGREEMENT_WA_TEMPLATE) {
+      const r = await sendTemplateMessage(mobile, process.env.AGREEMENT_WA_TEMPLATE, [s.customer.name || 'Customer', s.booking.bookingId, url]).catch(() => ({ success: false }));
+      autoSent = !!r.success;
+    }
+    return res.json({ success: true, data: { url, message, mobile, autoSent, expiresInDays: APPROVAL_DAYS } });
+  } catch (error) {
+    console.error('agreements sendForApproval error:', error);
+    return res.status(500).json({ success: false, message: 'Failed to create the approval link' });
+  }
+};
+
 // GET /api/agreements/download/:token — public, but only with a valid unguessable token
 const downloadByToken = async (req, res) => {
   try {
@@ -282,6 +326,9 @@ const uploadCustomerDocument = async (req, res) => {
     const { docType, side } = req.body;
     if (!['aadhaar', 'pan', 'dl'].includes(docType)) return res.status(400).json({ success: false, message: 'Invalid document type' });
     if (!req.file) return res.status(400).json({ success: false, message: 'No file uploaded' });
+    // A real photo of a document is well over this size; this stops blank or placeholder images.
+    if (!String(req.file.mimetype || '').startsWith('image/')) return res.status(400).json({ success: false, message: 'Upload a photo (JPG or PNG) of the document' });
+    if ((req.file.size || 0) < 20 * 1024) return res.status(400).json({ success: false, message: 'This image is too small to be a clear document photo. Take a clear, full photo of the document.' });
     const user = await User.findById(req.params.userId).select('_id');
     if (!user) return res.status(404).json({ success: false, message: 'Customer not found' });
     const url = getFileUrl(req.file);
@@ -300,4 +347,4 @@ const uploadCustomerDocument = async (req, res) => {
   }
 };
 
-module.exports = { getForBooking, getPdf, sendOtp, sign, email, shareLink, downloadByToken, lookupCustomer, ensureCustomer, uploadCustomerDocument };
+module.exports = { emailCopy, issueLink, hashOf, realMobile, mask, getForBooking, getPdf, sendOtp, sign, email, shareLink, sendForApproval, downloadByToken, lookupCustomer, ensureCustomer, uploadCustomerDocument };

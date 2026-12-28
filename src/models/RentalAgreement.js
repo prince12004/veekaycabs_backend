@@ -13,7 +13,8 @@ const RentalAgreementSchema = new mongoose.Schema({
   bookingId: { type: mongoose.Schema.Types.ObjectId, ref: 'Booking', required: true, unique: true },
   userId: { type: mongoose.Schema.Types.ObjectId, ref: 'User', required: true },
   agreementNo: { type: String, unique: true },
-  status: { type: String, enum: ['pending', 'generated', 'signed', 'completed'], default: 'pending' },
+  // pending: documents missing | generated: ready | sent: link sent to the customer, awaiting approval | signed | completed
+  status: { type: String, enum: ['pending', 'generated', 'sent', 'signed', 'completed'], default: 'pending' },
   templateVersion: { type: String, required: true },
   snapshot: { type: mongoose.Schema.Types.Mixed, required: true },
 
@@ -24,6 +25,7 @@ const RentalAgreementSchema = new mongoose.Schema({
     consentText: String,
     otpVerifiedAt: Date,
     otpSkippedReason: String,
+    method: { type: String, enum: ['handover_signature', 'link_approval'], default: 'handover_signature' },
     ip: String,
     userAgent: String,
     collectedBy: String,       // admin who handed the screen to the customer
@@ -43,7 +45,15 @@ const RentalAgreementSchema = new mongoose.Schema({
     select: false,
   },
 
+  // Links the customer opens to review and approve online. Only the hash is stored.
+  approvalTokens: {
+    type: [new mongoose.Schema({ hash: String, expiresAt: Date, createdAt: { type: Date, default: Date.now }, revoked: Boolean, usedAt: Date }, { _id: false })],
+    select: false,
+  },
+
   sent: {
+    approvalLinkAt: Date,
+    approvalLinkBy: String,
     emailAt: Date,
     emailTo: String,
     whatsappLinkAt: Date,
