@@ -60,13 +60,18 @@ const fmt = (n) => `Rs. ${Math.round(n).toLocaleString('en-IN')}`;
 
 // Days after a booking is closed before money still owed on it (rent, extra
 // km, late fee — anything that isn't already a damage/challan line) becomes an
-// "Unpaid Dues" loss. Customers often settle at the counter right after
-// closing, so flagging it instantly would be noise. 0 turns this off.
+// "Unpaid Dues" loss in the Recovery Queue.
+//   not set / 0 → flagged the moment the closing bill is saved (default)
+//   N           → flagged N days after closing
+//   off         → never flagged
+// null means "off". If the customer pays afterwards the record follows the
+// booking's balance and clears itself.
 const unpaidDuesAfterDays = () => {
-  const raw = process.env.UNPAID_DUES_AFTER_DAYS;
-  if (raw === undefined || raw === '') return 15;
+  const raw = String(process.env.UNPAID_DUES_AFTER_DAYS ?? '').trim().toLowerCase();
+  if (raw === '') return 0;
+  if (raw === 'off') return null;
   const n = Number(raw);
-  return Number.isFinite(n) && n > 0 ? n : 0;
+  return Number.isFinite(n) && n >= 0 ? n : 0;
 };
 const DUES_KEY = 'unpaidDues';
 
@@ -227,7 +232,7 @@ const syncBill = async (booking, kind, admin) => {
         await dues.save();
       }
     }
-    const overdue = duesDays > 0 && Date.now() >= new Date(bill.closedAt).getTime() + duesDays * DAY_MS;
+    const overdue = duesDays !== null && Date.now() >= new Date(bill.closedAt).getTime() + duesDays * DAY_MS;
     if (!dues && overdue && duesNow > 0) {
       await create({
         type: 'unpaid_dues',
@@ -236,22 +241,31 @@ const syncBill = async (booking, kind, admin) => {
         ...vehicleFields,
         userId: idOf(booking.userId),
         incidentDate: bill.closedAt,
-        description: `Closing bill balance unpaid for ${duesDays}+ days (rent, extra km, late fee or other charges)`,
+        description: duesDays > 0
+          ? `Closing bill balance unpaid for ${duesDays}+ days (rent, extra km, late fee or other charges)`
+          : 'Closing bill balance still to be collected (rent, extra km, late fee or other charges)',
         estimatedCost: duesNow,
         customerCharged: duesNow,
-      }, admin, 'Flagged as unpaid dues', `${fmt(duesNow)} still owed ${duesDays}+ days after the booking was closed`);
+      }, admin, 'Flagged as unpaid dues', duesDays > 0
+        ? `${fmt(duesNow)} still owed ${duesDays}+ days after the booking was closed`
+        : `${fmt(duesNow)} owed on the closing bill`);
     } else if (dues) {
       // Re-closing the bill changes what was owed; otherwise the flagged
       // amount stays fixed and payments show up as recoveries.
       const reclosed = new Date(bill.closedAt) > new Date(dues.createdAt);
       const cost = reclosed ? duesNow : Math.max(dues.customerCharged || 0, duesNow);
       const paid = Math.max(0, cost - duesNow);
-      if (cost <= 0) {
-        const manual = dues.recoveries.some((r) => !r.auto) || (dues.writeOff?.amount || 0) > 0;
+      // Settled at the counter soon after the bill was saved, with nobody having
+      // worked on the record: it was never a real chase, so it just goes away
+      // instead of landing in "Total Collected".
+      const touched = dues.recoveries.some((r) => !r.auto) || (dues.writeOff?.amount || 0) > 0 || (dues.reminders?.length || 0) > 0;
+      const settledQuickly = duesNow <= 0 && !touched && Date.now() - new Date(dues.createdAt).getTime() < DAY_MS;
+      if (cost <= 0 || settledQuickly) {
+        const manual = touched;
         dues.recoveries = dues.recoveries.filter((r) => !r.auto);
         dues.customerCharged = 0;
         if (!manual) dues.isDeleted = true;
-        addHistory(dues, manual ? 'Dues cleared' : 'Removed', admin, 'Nothing is owed on the closing bill any more');
+        addHistory(dues, manual ? 'Dues cleared' : 'Removed', admin, settledQuickly ? 'Paid within a day of the closing bill' : 'Nothing is owed on the closing bill any more');
         await dues.save();
       } else {
         const before = { charged: dues.customerCharged, recovered: dues.recoveredTotal };
@@ -280,10 +294,10 @@ const syncBill = async (booking, kind, admin) => {
 // Daily: closed bookings (cars and Tempos) whose balance has been unpaid past
 // the grace period get an "Unpaid Dues" record. Bookings that already have one
 // are kept up to date by the payment hooks, so they're skipped here.
-const SWEEP_LOOKBACK_DAYS = 90;
+const SWEEP_LOOKBACK_DAYS = 400;
 const sweepUnpaidDues = async () => {
   const days = unpaidDuesAfterDays();
-  if (!days) return { skipped: 'disabled (UNPAID_DUES_AFTER_DAYS=0)' };
+  if (days === null) return { skipped: 'disabled (UNPAID_DUES_AFTER_DAYS=off)' };
   const TempoBooking = require('../models/TempoBooking');
   const now = Date.now();
   const closedBefore = new Date(now - days * DAY_MS);

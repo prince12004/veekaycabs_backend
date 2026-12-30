@@ -84,8 +84,8 @@ const LINES = ['damageCharges', 'allStateChallan', 'overspeedingFine'];
 
   // 3. Unpaid closing-bill balances (anything beyond the damage/challan lines)
   const days = lossService.unpaidDuesAfterDays();
-  if (!days) {
-    console.log('\nUnpaid dues: skipped (UNPAID_DUES_AFTER_DAYS=0)');
+  if (days === null) {
+    console.log('\nUnpaid dues: skipped (UNPAID_DUES_AFTER_DAYS=off)');
   } else {
     const cutoff = new Date(Date.now() - days * 24 * 60 * 60 * 1000);
     let duesCount = 0;
