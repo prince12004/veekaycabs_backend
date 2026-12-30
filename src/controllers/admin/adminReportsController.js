@@ -1,4 +1,5 @@
 const Booking = require('../../models/Booking');
+const LossRecord = require('../../models/LossRecord');
 const User = require('../../models/User');
 const Car = require('../../models/Car');
 const TeamMember = require('../../models/TeamMember');
@@ -367,6 +368,31 @@ const getSettlementsReport = async (req, res) => {
     const statusCounts = { pending: 0, confirmed: 0, active: 0, completed: 0, cancelled: 0 };
     statusAgg.forEach((s) => { if (s._id in statusCounts) statusCounts[s._id] = s.count; });
 
+    // Amounts the Recovery Queue has written off (Lost / Written-Off) are no longer
+    // "money we need to collect". They leave Pending Collection and are reported
+    // separately. Moving a customer back in the queue makes the loss open again, so
+    // it drops out of this map and the amount returns to Pending Collection.
+    const writtenOffLosses = await LossRecord.find({
+      status: 'written_off', 'writeOff.amount': { $gt: 0 },
+      $or: [{ bookingId: { $ne: null } }, { tempoBookingId: { $ne: null } }],
+    }).select('bookingId tempoBookingId writeOff.amount').lean();
+    const writtenOff = new Map();
+    writtenOffLosses.forEach((l) => {
+      const key = String(l.bookingId || l.tempoBookingId);
+      writtenOff.set(key, (writtenOff.get(key) || 0) + (l.writeOff?.amount || 0));
+    });
+    let totalWrittenOff = 0;
+    let writtenOffCount = 0;
+    // Pushes a pending-collection row for `due`, minus anything written off on that booking.
+    const addPending = (row, due, id) => {
+      const cut = Math.min(due, writtenOff.get(String(id)) || 0);
+      if (cut > 0) { totalWrittenOff += cut; writtenOffCount += 1; }
+      if (due - cut > 0) {
+        pendingCollection.push({ ...row, amount: due - cut, ...(cut > 0 ? { writtenOff: cut } : {}) });
+        totalPendingCollection += due - cut;
+      }
+    };
+
     const pendingCollection = [];
     const pendingRefunds = [];
     let totalPendingCollection = 0;
@@ -388,15 +414,13 @@ const getSettlementsReport = async (req, res) => {
       if (isClosed) {
         const amount = b.closingBill.settlementAmount || 0;
         if (amount > 0) {
-          pendingCollection.push({ ...row, amount });
-          totalPendingCollection += amount;
+          addPending(row, amount, b._id);
         } else if (amount < 0 && !b.closingBill.refundPaid) {
           pendingRefunds.push({ ...row, amount: Math.abs(amount) });
           totalPendingRefunds += Math.abs(amount);
         }
       } else if ((b.balanceDue || 0) > 0) {
-        pendingCollection.push({ ...row, amount: b.balanceDue });
-        totalPendingCollection += b.balanceDue;
+        addPending(row, b.balanceDue, b._id);
       }
     }
     for (const b of tempoBookings) {
@@ -416,15 +440,13 @@ const getSettlementsReport = async (req, res) => {
       if (isClosed) {
         const amount = b.closingBill.settlementAmount || 0;
         if (amount > 0) {
-          pendingCollection.push({ ...row, amount });
-          totalPendingCollection += amount;
+          addPending(row, amount, b._id);
         } else if (amount < 0 && !b.closingBill.refundPaid) {
           pendingRefunds.push({ ...row, amount: Math.abs(amount) });
           totalPendingRefunds += Math.abs(amount);
         }
       } else if ((b.balanceDue || 0) > 0) {
-        pendingCollection.push({ ...row, amount: b.balanceDue });
-        totalPendingCollection += b.balanceDue;
+        addPending(row, b.balanceDue, b._id);
       }
     }
     pendingCollection.sort((a, b) => b.amount - a.amount);
@@ -438,6 +460,8 @@ const getSettlementsReport = async (req, res) => {
         pendingRefunds,
         totalPendingCollection,
         totalPendingRefunds,
+        totalWrittenOff,
+        writtenOffCount,
       },
     });
   } catch (error) {
