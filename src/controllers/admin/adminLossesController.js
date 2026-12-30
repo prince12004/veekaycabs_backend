@@ -81,7 +81,8 @@ const buildFilter = async (q) => {
     const [cars, users, bookings, tempos, tempoBookings] = await Promise.all([
       Car.find({ $or: [{ name: rx }, { registrationNo: rx }] }).select('_id').limit(200).lean(),
       User.find({ $or: [{ name: rx }, { mobile: rx }] }).select('_id').limit(200).lean(),
-      Booking.find({ bookingId: rx }).select('_id').limit(200).lean(),
+      // Booking ID, or the team member the booking was made under ("Booked By").
+      Booking.find({ $or: [{ bookingId: rx }, { bookedBy: rx }] }).select('_id').limit(200).lean(),
       TempoTraveller.find({ $or: [{ name: rx }, { registrationNo: rx }] }).select('_id').limit(200).lean(),
       TempoBooking.find({ bookingId: rx }).select('_id').limit(200).lean(),
     ]);
