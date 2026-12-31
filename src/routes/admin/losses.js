@@ -6,6 +6,7 @@ const {
   exportCsv,
   recoveryQueue,
   recoverySummary,
+  recoveryBookings,
   bulkWriteOff,
   bulkRestore,
   getOne,
@@ -43,6 +44,7 @@ router.get('/summary', canView, summary);
 router.get('/export', canView, exportCsv);
 router.get('/recovery-queue', canView, recoveryQueue);
 router.get('/recovery-summary', canView, recoverySummary);
+router.get('/recovery-bookings', canView, recoveryBookings);
 // Super admin only, like the write-off on a single loss. Before /:id routes.
 router.post('/recovery/write-off', superAdminOnly, bulkWriteOff);
 router.post('/recovery/restore', superAdminOnly, bulkRestore);

@@ -1,5 +1,6 @@
 const Booking = require('../../models/Booking');
 const Car = require('../../models/Car');
+const BookingMedia = require('../../models/BookingMedia');
 const TeamMember = require('../../models/TeamMember');
 const UserDocument = require('../../models/UserDocument');
 const { ensureAgreement, missingDocuments } = require('../../services/agreementService');
@@ -10,6 +11,10 @@ const { getFileUrl } = require('../../middleware/upload');
 const { buildBookedByCondition, buildMemberIndex, cleanDisplayName, normalizeName } = require('../../utils/bookedBy');
 const { startOfDay, endOfDay } = require('../../utils/dateRange');
 const lossService = require('../../services/lossService');
+
+// Cloudinary stores videos under /video/upload/ (no extension); local
+// fallback files keep their extension.
+const isVideoUrl = (url = '') => /\.(mp4|mov|avi|webm|mkv|3gp)(\?|$)/i.test(url) || url.includes('/video/upload/');
 
 const generateBookingId = () => {
   const ts = Date.now().toString().slice(-6);
@@ -769,8 +774,48 @@ const updateVehicleVerification = async (req, res) => {
 
     const { fuel, odometer, challan, damage, extras, tyres, ac, documents } = condition;
     const field = stage === 'pickup' ? 'pickupCondition' : 'returnCondition';
+
+    // Fuel level, odometer, pending/new challan and handover video are
+    // compulsory at BOTH pickup and return — nothing is saved until all four
+    // are present, so a car can never be marked handed over / returned
+    // without the evidence.
+    const missing = [];
+    const fuelNum = fuel === '' || fuel == null ? NaN : Number(fuel);
+    if (!Number.isFinite(fuelNum) || fuelNum < 0 || fuelNum > 100) missing.push('Fuel Level');
+    const odoNum = odometer === '' || odometer == null ? NaN : Number(odometer);
+    if (!Number.isFinite(odoNum) || odoNum < 0) missing.push('Odometer (km)');
+    if (typeof challan !== 'boolean') missing.push(stage === 'pickup' ? 'Pending Challan' : 'New Challan');
+
+    const existing = await Booking.findById(req.params.id).select('odometerStart');
+    if (!existing) return res.status(404).json({ success: false, message: 'Booking not found' });
+
+    const mediaDocs = await BookingMedia.find({
+      bookingId: req.params.id,
+      type: stage === 'pickup' ? 'pickup_photos' : 'return_photos',
+    }).select('urls');
+    const hasVideo = mediaDocs.some((m) => (m.urls || []).some(isVideoUrl));
+    if (!hasVideo) missing.push(stage === 'pickup' ? 'Handover Video' : 'Return Video');
+
+    if (missing.length) {
+      return res.status(400).json({
+        success: false,
+        message: `Required before saving the ${stage}: ${missing.join(', ')}`,
+        missing,
+      });
+    }
+    // An odometer can never run backwards — a return reading below the
+    // pickup reading is a typing mistake that would corrupt the KM bill.
+    if (stage === 'return' && existing.odometerStart != null && odoNum < existing.odometerStart) {
+      return res.status(400).json({
+        success: false,
+        message: `Return odometer (${odoNum} km) cannot be lower than the pickup odometer (${existing.odometerStart} km)`,
+        missing: ['Odometer (km)'],
+      });
+    }
+
     const update = {
-      [`${field}.fuel`]: fuel,
+      [`${field}.fuel`]: fuelNum,
+      [`${field}.odometer`]: odoNum,
       [`${field}.challan`]: challan,
       [`${field}.damage`]: damage,
       [`${field}.extras`]: extras,
@@ -779,15 +824,8 @@ const updateVehicleVerification = async (req, res) => {
       [`${field}.documents`]: documents,
       [`${field}.recordedAt`]: new Date(),
     };
-    // odometer is a Number field — an empty string from the form would throw
-    // a Mongoose CastError and fail the whole save, so only write it when a
-    // real value was entered (this was the cause of "Failed to save return
-    // verification" whenever the odometer box was left blank).
-    if (odometer !== undefined && odometer !== '') {
-      update[`${field}.odometer`] = odometer;
-      if (stage === 'pickup') update.odometerStart = odometer;
-      if (stage === 'return') update.odometerEnd = odometer;
-    }
+    if (stage === 'pickup') update.odometerStart = odoNum;
+    if (stage === 'return') update.odometerEnd = odoNum;
 
     const booking = await Booking.findByIdAndUpdate(req.params.id, { $set: update }, { new: true })
       .populate('userId', 'name mobile email')

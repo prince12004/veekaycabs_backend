@@ -7,6 +7,7 @@ const MaintenanceLog = require('../../models/MaintenanceLog');
 const TempoTraveller = require('../../models/TempoTraveller');
 const TempoBooking = require('../../models/TempoBooking');
 const lossService = require('../../services/lossService');
+const { getBookingPending, STAGES } = require('../../services/bookingPendingService');
 const { getFileUrl } = require('../../middleware/upload');
 const { startOfDay, endOfDay } = require('../../utils/dateRange');
 
@@ -402,11 +403,41 @@ const recoverySummary = async (req, res) => {
       ]);
       return { customers: r?.customers || 0, items: r?.items || 0, amount: r?.amount || 0 };
     };
-    const [pending, collected, lost] = await Promise.all([one('pending'), one('collected'), one('lost')]);
-    return res.json({ success: true, data: { pending, collected, lost } });
+    const [pending, collected, lost, all] = await Promise.all([one('pending'), one('collected'), one('lost'), getBookingPending()]);
+    const bookings = { customers: all.customers, items: all.count, amount: all.total };
+    return res.json({ success: true, data: { pending, collected, lost, bookings } });
   } catch (error) {
     console.error('admin losses recoverySummary error:', error);
     return res.status(500).json({ success: false, message: 'Failed to load recovery summary' });
+  }
+};
+
+// ─── GET /api/admin/losses/recovery-bookings?stage=&search= ──────────────────
+// Every booking with money still to collect — running, upcoming, completed or
+// closed — with its total, what was received and what is left.
+const recoveryBookings = async (req, res) => {
+  try {
+    const all = await getBookingPending();
+    const stage = STAGES.includes(req.query.stage) ? req.query.stage : '';
+    const q = String(req.query.search || '').trim().toLowerCase();
+    let rows = all.rows;
+    if (stage) rows = rows.filter((r) => r.stage === stage);
+    if (q) {
+      rows = rows.filter((r) => [r.customer, r.mobile, r.car, r.regNo, r.bookingCode, r.bookedBy].some((v) => String(v || '').toLowerCase().includes(q)));
+    }
+    const sum = (k) => rows.reduce((a, r) => a + (r[k] || 0), 0);
+    return res.json({
+      success: true,
+      data: {
+        rows,
+        byStage: all.byStage,
+        totals: { count: all.count, pending: all.total },
+        shown: { count: rows.length, total: sum('total'), received: sum('received'), pending: sum('pending') },
+      },
+    });
+  } catch (error) {
+    console.error('admin losses recoveryBookings error:', error);
+    return res.status(500).json({ success: false, message: 'Failed to load bookings pending collection' });
   }
 };
 
@@ -1207,6 +1238,7 @@ const verifyMatch = async (req, res) => {
 };
 
 module.exports = {
+  recoveryBookings,
   verifyMatch,
   customerRisk,
   leakage,
