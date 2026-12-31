@@ -775,8 +775,8 @@ const updateVehicleVerification = async (req, res) => {
     const { fuel, odometer, challan, damage, extras, tyres, ac, documents } = condition;
     const field = stage === 'pickup' ? 'pickupCondition' : 'returnCondition';
 
-    // Fuel level, odometer, pending/new challan and handover video are
-    // compulsory at BOTH pickup and return — nothing is saved until all four
+    // Fuel level, odometer, pending/new challan and handover photos are
+    // compulsory at BOTH pickup and return (a video is optional) — nothing is saved until all four
     // are present, so a car can never be marked handed over / returned
     // without the evidence.
     const missing = [];
@@ -793,8 +793,8 @@ const updateVehicleVerification = async (req, res) => {
       bookingId: req.params.id,
       type: stage === 'pickup' ? 'pickup_photos' : 'return_photos',
     }).select('urls');
-    const hasVideo = mediaDocs.some((m) => (m.urls || []).some(isVideoUrl));
-    if (!hasVideo) missing.push(stage === 'pickup' ? 'Handover Video' : 'Return Video');
+    const hasPhoto = mediaDocs.some((m) => (m.urls || []).some((u) => !isVideoUrl(u)));
+    if (!hasPhoto) missing.push(stage === 'pickup' ? 'Handover Photo' : 'Return Photo');
 
     if (missing.length) {
       return res.status(400).json({
