@@ -10,6 +10,7 @@ const lossService = require('../../services/lossService');
 const { getBookingPending, STAGES } = require('../../services/bookingPendingService');
 const { getFileUrl } = require('../../middleware/upload');
 const { startOfDay, endOfDay } = require('../../utils/dateRange');
+const { UNASSIGNED, buildBookedByCondition } = require('../../utils/bookedBy');
 
 const { LOSS_TYPES, LOSS_STATUSES, RECOVERY_SOURCES, RECOVERY_MODES } = LossRecord;
 const isId = (v) => mongoose.isValidObjectId(v);
@@ -340,11 +341,22 @@ const recoveryQueue = async (req, res) => {
     // Same search as the Loss Register: loss ID, challan, customer, vehicle, booking.
     const { $or } = await buildFilter({ search: req.query.search });
     if ($or) filter.$or = $or;
+    // Booked By: only items whose booking was made by this team member (their
+    // name aliases included, same matching as the All Bookings filter).
+    // "Not assigned" also keeps items that have no booking at all.
+    const bookedBy = String(req.query.bookedBy || '').trim();
+    if (bookedBy) {
+      const cond = await buildBookedByCondition(bookedBy);
+      const withBooking = await LossRecord.distinct('bookingId', { ...filter, bookingId: { $ne: null } });
+      const matched = await Booking.distinct('_id', { _id: { $in: withBooking }, bookedBy: cond });
+      const byBooking = { bookingId: { $in: matched } };
+      filter.$and = [...(filter.$and || []), bookedBy === UNASSIGNED ? { $or: [byBooking, { bookingId: null }] } : byBooking];
+    }
     const unverified = view === 'pending'
       ? await LossRecord.countDocuments({ ...filter, ...LossRecord.UNVERIFIED_MATCH, status: filter.status })
       : 0;
     if (view === 'pending') {
-      if (req.query.verify === 'pending') filter.$and = [LossRecord.UNVERIFIED_MATCH];
+      if (req.query.verify === 'pending') filter.$and = [...(filter.$and || []), LossRecord.UNVERIFIED_MATCH];
       else if (req.query.verify === 'ready') filter.$nor = [LossRecord.UNVERIFIED_MATCH];
     }
 
@@ -422,6 +434,11 @@ const recoveryBookings = async (req, res) => {
     const q = String(req.query.search || '').trim().toLowerCase();
     let rows = all.rows;
     if (stage) rows = rows.filter((r) => r.stage === stage);
+    const bookedBy = String(req.query.bookedBy || '').trim();
+    if (bookedBy) {
+      const raw = new Set((await buildBookedByCondition(bookedBy)).$in.map((v) => v ?? ''));
+      rows = rows.filter((r) => raw.has(r.bookedBy || ''));
+    }
     if (q) {
       rows = rows.filter((r) => [r.customer, r.mobile, r.car, r.regNo, r.bookingCode, r.bookedBy].some((v) => String(v || '').toLowerCase().includes(q)));
     }
