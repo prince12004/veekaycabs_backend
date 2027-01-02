@@ -2,7 +2,9 @@
 // the booking total, what has been received and what is left. Feeds the
 // Recovery Queue's "All Bookings" view. Same rules as Reports → Settlements:
 // open bookings use balanceDue, closed bookings use the closing bill's
-// settlementAmount, and anything written off in the Recovery Queue is left out.
+// settlementAmount, and anything written off in the Recovery Queue is taken off
+// the pending amount. A booking that has a write-off stays in the list (pending
+// may be Rs 0) so it can still be found; the totals only count what is pending.
 const Booking = require('../models/Booking');
 const TempoBooking = require('../models/TempoBooking');
 const LossRecord = require('../models/LossRecord');
@@ -18,7 +20,8 @@ const stageOf = (b) => {
 
 const writtenOffByBooking = async () => {
   const losses = await LossRecord.find({
-    status: 'written_off', 'writeOff.amount': { $gt: 0 },
+    // `partially_recovered` = part paid back, the rest written off.
+    status: { $in: ['written_off', 'partially_recovered'] }, 'writeOff.amount': { $gt: 0 },
     $or: [{ bookingId: { $ne: null } }, { tempoBookingId: { $ne: null } }],
   }).select('bookingId tempoBookingId writeOff.amount').lean();
   const map = new Map();
@@ -35,7 +38,8 @@ const rowOf = (b, kind, cut) => {
   const due = closed ? settlement : (b.balanceDue || 0);
   if (due <= 0) return null;
   const pending = due - Math.min(due, cut(b._id, due));
-  if (pending <= 0) return null;
+  // Fully written off: keep the row (pending 0) so the booking does not vanish.
+  if (pending <= 0 && due - pending <= 0) return null;
   // Closed bills: the final bill is the real total, and what was received is what the bill covered.
   const total = closed ? (b.closingBill.totalCharges ?? b.totalAmount ?? 0) : (b.totalAmount || 0);
   const received = closed ? Math.max(0, total - settlement) : (b.amountPaid || 0);
@@ -79,11 +83,14 @@ const getBookingPending = async () => {
   tempos.forEach((b) => { const r = rowOf(b, 'tempo', cut); if (r) rows.push(r); });
   rows.sort((a, b) => b.pending - a.pending);
 
+  // byStage counts every listed booking (so a chip's number matches its list);
+  // `amount` and the totals below are what is still to collect.
   const byStage = Object.fromEntries(STAGES.map((s) => [s, { count: 0, amount: 0 }]));
   let total = 0;
   rows.forEach((r) => { byStage[r.stage].count += 1; byStage[r.stage].amount += r.pending; total += r.pending; });
-  const customers = new Set(rows.map((r) => String(r.userId || r.mobile))).size;
-  return { rows, byStage, total, count: rows.length, customers };
+  const open = rows.filter((r) => r.pending > 0);
+  const customers = new Set(open.map((r) => String(r.userId || r.mobile))).size;
+  return { rows, byStage, total, count: open.length, listCount: rows.length, customers };
 };
 
 module.exports = { getBookingPending, STAGES };

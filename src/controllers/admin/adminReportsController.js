@@ -372,8 +372,9 @@ const getSettlementsReport = async (req, res) => {
     // "money we need to collect". They leave Pending Collection and are reported
     // separately. Moving a customer back in the queue makes the loss open again, so
     // it drops out of this map and the amount returns to Pending Collection.
+    // (A loss that was part-paid and the rest written off is `partially_recovered`.)
     const writtenOffLosses = await LossRecord.find({
-      status: 'written_off', 'writeOff.amount': { $gt: 0 },
+      status: { $in: ['written_off', 'partially_recovered'] }, 'writeOff.amount': { $gt: 0 },
       $or: [{ bookingId: { $ne: null } }, { tempoBookingId: { $ne: null } }],
     }).select('bookingId tempoBookingId writeOff.amount').lean();
     const writtenOff = new Map();
