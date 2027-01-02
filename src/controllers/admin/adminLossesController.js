@@ -448,7 +448,7 @@ const recoveryBookings = async (req, res) => {
       data: {
         rows,
         byStage: all.byStage,
-        totals: { count: all.listCount, pending: all.total },
+        totals: { count: all.count, pending: all.total },
         shown: { count: rows.length, total: sum('total'), received: sum('received'), pending: sum('pending') },
       },
     });
